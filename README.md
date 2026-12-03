@@ -231,7 +231,7 @@ The same idea for the OpenAI Codex CLI. Each Codex profile is a Codex home folde
 cca codex add personal
 cca codex add work
 cca codex login personal                # Codex's own sign-in, in the browser
-cca codex login work --device-auth      # a second account: device code, private browser window
+cca codex login work                    # a second account: sign the browser out of OpenAI first
 cca codex status work                   # Signed in as: w***@company.example (plus)
 cca codex bind work ~/work              # codex in ~/work uses "work"
 cca codex default personal              # and "personal" everywhere else
@@ -242,6 +242,7 @@ cca codex run work -- exec "fix the failing test"   # one run, with or without t
 Which profile `codex` uses, first match wins: `CODEX_HOME` already set > `cca codex use` > folder binding > Codex default > Codex's own `~/.codex`.
 
 - Codex signs in, keeps the login and signs out by itself. CCA never opens Codex's login files, the Keychain or `~/.codex`, and shows the signed-in account only masked.
+- The browser tab `cca codex login` opens uses the account that browser is signed in to, so sign it out of OpenAI before you add a second account. Codex's device code sign-in (`--device-auth`) is beta: it must be turned on for the account in ChatGPT, and it did not complete in the macOS check.
 - Codex bindings and the Codex default are separate from Claude's.
 - The `codex` wrapper stays off until you turn it on, so `codex` remains the installed program unless you ask.
 - CLI only: the ChatGPT desktop app and the Codex IDE extensions keep their own account. Beta on macOS and Windows; Windows has not been checked with the real Codex CLI yet.

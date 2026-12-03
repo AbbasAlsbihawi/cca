@@ -1400,7 +1400,7 @@ function Invoke-CcaCodexLogin($a) {
     $rc = 0
     try {
         Write-Host "Signing in Codex profile '$name'. The browser tab Codex opens uses the account that browser is signed in to."
-        Write-Host "For a second account: cca codex login $name --device-auth, in a private browser window."
+        Write-Host "For a second account, sign that browser out of OpenAI first, then sign in with the other account."
         Invoke-CcaCodexExec $name (@('login') + $extra)
         $rc = $global:LASTEXITCODE
     } finally {

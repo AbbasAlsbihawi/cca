@@ -23,7 +23,7 @@
 What the statuses mean:
 
 - **Supported:** implemented, covered by the automated tests where they reach, and used on real installs: on macOS by the maintainer, on Windows by contributors (see below).
-- **Beta:** implemented and covered by both test suites with a stub `codex`, but new. On macOS the sign-in state checks were tried with the Codex CLI that comes with the ChatGPT app, and the account lookup with a profile that was signed out; a full check with two real accounts is still to come. On Windows nothing has been run against the real Codex CLI yet, and its Credential Manager store (`--store keyring`) is unverified.
+- **Beta:** implemented and covered by both test suites with a stub `codex`, but new. On macOS it was checked by hand with the Codex CLI that comes with the ChatGPT app (0.166) and two real accounts in Keychain mode: each profile signed in to its own account and showed it masked, two profiles ran at the same time without mixing sessions, a bound folder picked its profile through the wrapper, `remove` deleted only that profile's Keychain entry, and Codex's own `~/.codex` stayed unchanged. Device code sign-in (`--device-auth`) did not complete in that check. On Windows nothing has been run against the real Codex CLI yet, and its Credential Manager store (`--store keyring`) is unverified.
 - **Not available:** not implemented on that platform.
 
 ## Evidence
@@ -61,3 +61,4 @@ Real-install use on Windows: the Windows port itself ([#1](https://github.com/Ab
 - The desktop features depend on undocumented Claude desktop app behaviour.
 - `cca codex` covers the Codex CLI only. The ChatGPT desktop app and the Codex IDE extensions keep their own account, and the CCA desktop app does not show Codex profiles.
 - On Windows, `cca codex` has not been checked with the real Codex CLI yet (see Beta above).
+- `cca codex login --device-auth` passes Codex's beta device code sign-in through unchanged; on macOS it did not complete. Sign the browser out of OpenAI and use the normal sign-in instead.

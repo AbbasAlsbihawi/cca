@@ -286,7 +286,9 @@ Codex profile 'work' is signed in as: y***@company.example (plus)
 If that is the wrong account: cca codex logout work, then sign in again.
 ```
 
-The browser tab Codex opens uses the account that browser is signed in to, so check the masked address. For a second account, use `--device-auth` and a private browser window. Only one `cca codex login` runs at a time, because every browser sign-in uses the same local callback port. It refuses to run inside a Codex sandbox.
+The browser tab Codex opens uses the account that browser is signed in to, so check the masked address. For a second account, sign that browser out of OpenAI first, then sign in with the other account. Only one `cca codex login` runs at a time, because every browser sign-in uses the same local callback port. It refuses to run inside a Codex sandbox.
+
+`--device-auth` passes Codex's device code sign-in through: you enter a one-time code on a web page instead of returning to a local callback. Codex marks it beta, and it must be turned on for the account in ChatGPT, under Settings → Security → "Enable Codex Device Code Authorization". In the macOS check with Codex CLI 0.166 it never completed, even with that setting on, and timed out after 15 minutes.
 
 ### `cca codex status [<name>] [--json]`
 

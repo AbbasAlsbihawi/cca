@@ -1764,7 +1764,7 @@ _cca_codex_login() {
   _cca_codex_lock || return 1
   {
     print -r -- "Signing in Codex profile '$name'. The browser tab Codex opens uses the account that browser is signed in to."
-    print -r -- "For a second account: cca codex login $name --device-auth, in a private browser window."
+    print -r -- "For a second account, sign that browser out of OpenAI first, then sign in with the other account."
     _cca_codex_exec $name login $extra
     rc=$?
   } always {
