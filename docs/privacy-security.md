@@ -7,7 +7,7 @@ CCA organizes several Claude accounts on one computer. This page explains what i
 ## What stays local
 
 - CCA has no server, no account system and no telemetry.
-- The CLI (`cca.zsh`, `cca.ps1`) makes no network requests of its own. Signing in, and everything Claude does, is handled by Claude Code and the Claude desktop app.
+- The CLI (`cca.zsh`, `cca.ps1`) makes no network requests of its own. Signing in, and everything Claude does, is handled by Claude Code and the Claude desktop app; for Codex profiles, by the Codex CLI.
 - The CCA desktop app contacts GitHub (the releases of this repository) to check for and download its own updates.
 - Opening Chrome with `cca chrome` only starts Chrome in a profile. CCA reads Chrome's list of profiles and changes nothing in Chrome or in the Claude in Chrome extension.
 
@@ -40,7 +40,20 @@ Each account keeps its own login, conversation transcripts, memory, MCP sign-ins
 
 ## What backups contain
 
-Backups are unencrypted local copies of every account's conversation transcripts and Code tab session lists, plus CCA's bindings and settings. Conversations can contain source code, file contents and anything pasted into a chat, so treat `~/.claude-accounts/backups` as sensitive. Backups do not contain logins or tokens. Details: [backup-restore.md](backup-restore.md).
+Backups are unencrypted local copies of every account's conversation transcripts and Code tab session lists, plus CCA's bindings and settings. Conversations can contain source code, file contents and anything pasted into a chat, so treat `~/.claude-accounts/backups` as sensitive. Backups do not contain logins or tokens, and they leave Codex profiles out. Details: [backup-restore.md](backup-restore.md).
+
+## Codex CLI profiles
+
+`cca codex` (beta) keeps several Codex CLI accounts apart in `~/.claude-accounts/codex`.
+
+- **Codex keeps the logins.** Codex stores each profile's login by itself: in the macOS Keychain or the Windows Credential Manager (store `keyring`, the macOS default), or in an `auth.json` file in the profile folder (store `file`, the Windows default). An `auth.json` is a plain file that you, and any program running as you, can read. CCA does not read, copy or store `auth.json`, Codex's Keychain or Credential Manager entries, or anything in `~/.codex`.
+- **What CCA asks Codex.** The sign-in state comes from the exit code of `codex login status`. The account comes from Codex's app-server (`account/read`, without a token refresh) and is shown masked, such as `y***@example.com`; the full address is never printed or saved. `cca codex list --json` holds no email and no token.
+- **Network.** `cca codex login` and `cca codex status` start Codex itself, which may contact OpenAI. CCA makes no requests of its own.
+- **Keys in the environment.** Every codex that CCA starts for a profile runs without `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN` and the other variables that would bypass the profile's sign-in. `OPENAI_API_KEY` passes through; `cca codex status` says so when it is set, because Codex may then use the key instead of the profile's sign-in.
+- **Shared between profiles.** Codex reads `~/.agents/skills`, and `/etc/codex` on macOS, for every profile alike, and administrator rules for Codex apply to the whole machine. `cca codex status` lists the shared folders it finds.
+- **Removing.** `cca codex remove` signs the profile out with Codex, which deletes its login, before it moves the folder to the Trash or Recycle Bin. Nothing is deleted outright. Before deleting the `codex` folder by hand, sign every profile out, or a login kept in the Keychain or the Credential Manager stays behind.
+
+The same limits as for Claude accounts apply: every Codex profile runs as your operating system user.
 
 ## The sign-in router
 

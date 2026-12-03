@@ -6,6 +6,18 @@ Each entry is taken from the Git tags, the GitHub release notes and the merged p
 
 ## [Unreleased]
 
+### Added
+
+- macOS and Windows (beta): `cca codex` keeps several OpenAI Codex CLI accounts apart, with one Codex home folder (`CODEX_HOME`) per profile in `~/.claude-accounts/codex/homes/<name>`. The commands are `list [--json]`, `add [--store keyring|file|auto]`, `login [--device-auth]`, `status [--json]`, `use`, `bind`, `unbind`, `default`, `run`, `logout`, `remove` and `wrapper on|off|status`. Which profile `codex` uses: a `CODEX_HOME` already set, then `cca codex use`, then a folder binding, then the Codex default, then Codex's own `~/.codex`.
+- Codex signs in, keeps the login and signs out by itself. CCA never opens Codex's login files, the Keychain, the Windows Credential Manager or `~/.codex`; it reads the sign-in state from the exit code of `codex login status` and shows the account only masked, as Codex's app-server reports it. `cca codex login` runs one sign-in at a time and prints which account it got.
+- Every codex that CCA starts for a profile runs without the variables that would bypass the profile's login (`CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`, `CODEX_SQLITE_HOME` and the OpenAI workload identity variables). `OPENAI_API_KEY` passes through, and `cca codex status` names it.
+- The `codex` wrapper is off until `cca codex wrapper on`. `cca codex remove` signs a profile out before moving its folder to the Trash or Recycle Bin. Exit code 127 means codex was not found.
+- Codex profiles stay out of backups, `cca list --json` and the CCA desktop app. The ChatGPT desktop app and the Codex IDE extensions are not covered. Windows is beta until it has been checked with the real Codex CLI.
+
+### Changed
+
+- Tests: both suites cover `cca codex` with a stub `codex` and drop every inherited `CODEX_*` and `OPENAI_*` variable before the first test. The codex tests keep their home in a short throwaway folder (under `/tmp`, or at the drive root on Windows), because `cca codex add` refuses socket paths over 100 bytes.
+
 ## [0.2.1] - 2026-11-18
 
 ### Added

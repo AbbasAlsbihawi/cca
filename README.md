@@ -52,6 +52,7 @@ CCA removes that step:
 | Restart after Claude app updates | `cca update` and `cca autoupdate` restart every open copy of the Claude desktop app on the newly installed version. | macOS |
 | Sign-ins reach the right copy | With several Claude app copies open, an MCP sign-in can come back to the wrong one. `cca router on` sends it to the copy you used last; `cca signin <name>` signs in from the terminal instead. | `cca signin`: macOS and Windows; `cca router`: macOS |
 | CCA desktop app | A desktop app that does all of the above with buttons, plus a menu bar or tray menu. It updates itself. | macOS, Windows |
+| Codex CLI profiles (beta) | `cca codex` keeps several OpenAI Codex CLI accounts apart: one Codex home folder per profile, picked per terminal or per folder, as with Claude accounts. See [Codex CLI profiles](#codex-cli-profiles-beta). | macOS, Windows (beta) |
 
 Shared versus separate: settings, `CLAUDE.md`, skills and plugins are **shared** by every account. Logins, chat history, memory, MCP sign-ins and MCP servers added with `claude mcp add` stay **separate** per account. See [How it works](#how-it-works).
 
@@ -187,6 +188,7 @@ Every account shares your default account's `settings.json`, `CLAUDE.md`, skills
 | `cca update` | Quit and reopen every open Claude app copy so each runs the installed version (macOS). |
 | `cca autoupdate on\|off\|status` | Do that automatically after the Claude app updates (macOS). |
 | `cca router on\|off\|status` | Send `claude://` links, such as MCP sign-ins coming back from the browser, to the Claude app copy you used last (macOS only, off by default). |
+| `cca codex ...` | Keep several OpenAI Codex CLI accounts apart (beta); `cca codex help` lists its commands. See [Codex CLI profiles](#codex-cli-profiles-beta). |
 | `cca version` | Show the installed CCA version (also `cca --version`). |
 | `cca help` | Show the built-in help. |
 
@@ -221,6 +223,32 @@ The CCA desktop app on Windows 11:
   <img src="assets/screenshots/desktop-windows.png" alt="CCA desktop app running on Windows 11">
 </picture>
 
+## Codex CLI profiles (beta)
+
+The same idea for the OpenAI Codex CLI. Each Codex profile is a Codex home folder of its own (`CODEX_HOME`) in `~/.claude-accounts/codex/homes/<name>`, so several Codex accounts stay signed in on one computer, and each terminal or project folder uses the right one.
+
+```sh
+cca codex add personal
+cca codex add work
+cca codex login personal                # Codex's own sign-in, in the browser
+cca codex login work                    # a second account: sign the browser out of OpenAI first
+cca codex status work                   # Signed in as: w***@company.example (plus)
+cca codex bind work ~/work              # codex in ~/work uses "work"
+cca codex default personal              # and "personal" everywhere else
+cca codex wrapper on                    # plain `codex` now follows profiles (off by default)
+cca codex run work -- exec "fix the failing test"   # one run, with or without the wrapper
+```
+
+Which profile `codex` uses, first match wins: `CODEX_HOME` already set > `cca codex use` > folder binding > Codex default > Codex's own `~/.codex`.
+
+- Codex signs in, keeps the login and signs out by itself. CCA never opens Codex's login files, the Keychain or `~/.codex`, and shows the signed-in account only masked.
+- The browser tab `cca codex login` opens uses the account that browser is signed in to, so sign it out of OpenAI before you add a second account. Codex's device code sign-in (`--device-auth`) is beta: it must be turned on for the account in ChatGPT, and it did not complete in the macOS check.
+- Codex bindings and the Codex default are separate from Claude's.
+- The `codex` wrapper stays off until you turn it on, so `codex` remains the installed program unless you ask.
+- CLI only: the ChatGPT desktop app and the Codex IDE extensions keep their own account. Beta on macOS and Windows; Windows has not been checked with the real Codex CLI yet.
+
+Full reference: [docs/cli-reference.md](docs/cli-reference.md#codex-cli-profiles-beta).
+
 ## How it works
 
 - **One configuration folder per account.** Claude Code reads its settings and login from the folder in `CLAUDE_CONFIG_DIR`. CCA keeps each extra account in `~/.claude-accounts/profiles/<name>`. Your default account stays in `~/.claude`.
@@ -235,6 +263,7 @@ Architecture and file layout: [docs/architecture.md](docs/architecture.md). Back
 
 - **Local only.** CCA has no server, no account system and no telemetry. The CLI makes no network requests of its own; signing in is done by Claude Code. The desktop app contacts GitHub to check for its own updates.
 - **Logins stay with Claude Code.** Each account's login is stored by Claude Code for that configuration folder; on macOS each account gets its own keychain entry. CCA reads only the email, organization and account ID that Claude Code saves, and never copies login tokens into backups.
+- **Codex logins stay with Codex.** `cca codex` never opens Codex's login files, the Keychain, the Windows Credential Manager or `~/.codex`. It learns the sign-in state from Codex and shows the account only masked.
 - **Shared settings apply to every account.** Hooks, permissions and environment variables in `settings.json`, plus `CLAUDE.md`, skills and plugins, reach every account. MCP server definitions, including any keys written in them, are copied from the default account into new accounts.
 - **Not a security boundary.** All accounts run as your operating system user, and any program running as you can read every account's folder and backups. CCA keeps accounts organized; it does not isolate them from each other.
 - **Unsigned desktop builds.** Your operating system warns on first launch ([how to open it](docs/desktop.md#first-launch)). Build from source if you prefer.
@@ -255,6 +284,7 @@ More detail: [docs/privacy-security.md](docs/privacy-security.md). Security poli
 | Restart after Claude app updates (`cca update`, `cca autoupdate`) | Supported | Not available |
 | Terminal sign-in (`cca signin`) | Supported | Supported |
 | Sign-in link router (`cca router`) | Supported | Not available |
+| Codex CLI profiles (`cca codex`) | Beta | Beta |
 | Linux | Not supported | — |
 
 Evidence behind each status and the full list of differences: [docs/platform-support.md](docs/platform-support.md).

@@ -11,6 +11,7 @@ Every command below works on macOS (`cca.zsh`) and Windows (`cca.ps1`) unless it
 - [Claude desktop app](#claude-desktop-app): `app`, `open`, `update`, `autoupdate`
 - [Claude in Chrome](#claude-in-chrome): `chrome`
 - [Backups](#backups): `backup`, `restore`, `autobackup`, `import`
+- [Codex CLI profiles (beta)](#codex-cli-profiles-beta): `codex list`, `add`, `login`, `status`, `use`, `bind`, `unbind`, `default`, `run`, `logout`, `remove`, `wrapper`
 - [Version](#version): `version`
 - [Environment variables](#environment-variables)
 
@@ -223,6 +224,128 @@ A daily backup at 13:00. A missed run happens at the next wake (macOS) or the ne
 
 The older name of `cca restore`. On Windows it prints that it is not available; use `cca restore`.
 
+## Codex CLI profiles (beta)
+
+`cca codex` keeps several OpenAI Codex CLI accounts apart, the way CCA does for Claude accounts. Each profile is a Codex home folder of its own (`CODEX_HOME`), in `~/.claude-accounts/codex/homes/<name>`. Codex signs in, keeps the login and signs out by itself; CCA never opens Codex's login files, the macOS Keychain, the Windows Credential Manager or `~/.codex`.
+
+It covers the Codex CLI only: the ChatGPT desktop app and the Codex IDE extensions keep their own account. It is beta on both platforms; see [Platform support](platform-support.md).
+
+```sh
+cca codex add work              # create the profile (no sign-in yet)
+cca codex login work            # sign in with Codex's own login
+cca codex bind work ~/work      # codex in ~/work and its subfolders uses "work"
+cca codex wrapper on            # make plain `codex` follow profiles (off by default)
+```
+
+### How `codex` picks a profile
+
+With the wrapper on, and for `cca codex run` without a name, the first match wins:
+
+1. `CODEX_HOME` already set in the environment: CCA leaves it alone and codex runs exactly as you started it. A `codex` started inside a Codex session stays on that session's profile this way.
+2. `cca codex use <name>` in this terminal
+3. a folder bound with `cca codex bind`: the closest bound folder at or above the current folder
+4. the Codex default (`cca codex default <name>`)
+5. none: codex runs with `CODEX_HOME` unset, so it uses its own `~/.codex`
+
+The wrapper prints a dim line such as `codex profile: work (folder /Users/you/work)` first; set `CCA_QUIET=1` to hide it. Codex bindings and the Codex default are separate from Claude's: binding a folder for Claude does not change which Codex profile runs there, and the other way round.
+
+A Codex tool shell sets `CODEX_THREAD_ID`. When `codex` runs in one that did not pass `CODEX_HOME` on, CCA warns that the running session's profile is unknown, then follows the order above.
+
+Every codex that CCA starts for a profile runs without these variables, because they would bypass or move the profile's own login and state: `CODEX_SQLITE_HOME`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`, `OPENAI_FEDERATION_RULE_ID`, `OPENAI_IDENTITY_TOKEN_FILE` and `OPENAI_WORKLOAD_IDENTITY_CONTEXT`. `OPENAI_API_KEY` and other `OPENAI_*` variables pass through, and `cca codex status` names them. Nothing is exported into your shell.
+
+### Profile names
+
+The same rules as [account names](#account-names), with at most 32 characters. `cca codex add` also refuses a profile whose folder would be too deep for Codex: the path `<profile folder>/ipc/ipc.sock` has to stay within 100 bytes, because macOS limits socket paths to 104.
+
+### `cca codex [list] [--json]` (or `cca codex ls`)
+
+Lists the profiles with their login store and sign-in state, the folders bound to each, the Codex default and whether the wrapper is on. The profile used here is marked with `*`. The sign-in state comes from the exit code of `codex login status`; without codex it shows `login unknown (codex not found)`.
+
+```text
+* work           keyring  signed in  /Users/you/work
+  personal       keyring  signed out
+Default: work. Wrapper: off.
+```
+
+`--json` prints one JSON object for scripts: `version` (1), `root`, `codexFound`, `default`, `wrapper`, and `profiles`, each with `name`, `home`, `store`, `loggedIn` (`true`, `false`, or `null` when codex is not found), `isDefault` and `folders`. It holds no email and no token. `cca list --json` is unchanged and does not list Codex profiles.
+
+### `cca codex add <name> [--store keyring|file|auto]`
+
+Creates the profile folder with a `config.toml` that holds one line, `cli_auth_credentials_store = "<store>"`; Codex owns the rest of the folder. It does not sign in, and it fails if the profile exists. On macOS the folder is readable only by you.
+
+- `keyring`: the macOS Keychain or the Windows Credential Manager. The default on macOS.
+- `file`: `auth.json` in the profile folder. The default on Windows, until the Credential Manager has been checked with Codex there.
+- `auto`: Codex decides.
+
+### `cca codex login <name> [--device-auth]`
+
+Runs `codex login` for the profile, then prints the account it signed in, masked:
+
+```text
+Codex profile 'work' is signed in as: y***@company.example (plus)
+If that is the wrong account: cca codex logout work, then sign in again.
+```
+
+The browser tab Codex opens uses the account that browser is signed in to, so check the masked address. For a second account, sign that browser out of OpenAI first, then sign in with the other account. Only one `cca codex login` runs at a time, because every browser sign-in uses the same local callback port. It refuses to run inside a Codex sandbox.
+
+`--device-auth` passes Codex's device code sign-in through: you enter a one-time code on a web page instead of returning to a local callback. Codex marks it beta, and it must be turned on for the account in ChatGPT, under Settings → Security → "Enable Codex Device Code Authorization". In the macOS check with Codex CLI 0.166 it never completed, even with that setting on, and timed out after 15 minutes.
+
+### `cca codex status [<name>] [--json]`
+
+Shows the profile used here (or the one you name) and why, its folder, its login store, and its sign-in state with the masked account. The account comes from Codex's own app-server (`account/read`, without a token refresh); if Codex does not answer within 10 seconds, the account shows as not named. `status` also lists the folders every profile reads alike (`~/.agents/skills`, and `/etc/codex` on macOS) and the `OPENAI_*` variables in this terminal that Codex will see, since Codex may use a key instead of the profile's sign-in.
+
+A profile that `cca codex use`, a binding or the default still names after its folder was deleted shows as missing, not as signed out. For `~/.codex` and for a `CODEX_HOME` you set yourself, `status` only says which one applies and does not start Codex: even `codex login status` writes into the folder it checks.
+
+`--json` prints `version`, `name`, `reason`, `home`, `homeMissing`, `store`, `loggedIn`, `account` (masked, or `null`), `codexFound`, `sharedRoots` and `env`.
+
+### `cca codex use <name>`
+
+```sh
+cca codex use work      # this terminal now uses work
+cca codex use           # show what this terminal uses
+cca codex use --clear   # stop (cca codex use - and cca codex use off do the same)
+```
+
+### `cca codex bind <name> [folder]` and `cca codex unbind [folder]`
+
+The same rules as [`cca bind`](#cca-bind-name-folder) and [`cca unbind`](#cca-unbind-folder), in a file of their own: `~/.claude-accounts/codex/bindings`.
+
+### `cca codex default [<name>|--clear]`
+
+Shows, sets or clears the profile used outside bound folders (`~/.claude-accounts/codex/default-name`). With no default, codex uses its own `~/.codex` there.
+
+### `cca codex run [<name>] [-- codex arguments]`
+
+Runs codex once with a profile, whether or not the wrapper is on. Without a name, it uses the profile that applies here.
+
+```sh
+cca codex run work -- exec "summarize this repository"
+cca codex run -- --version        # the profile used here (zsh)
+cca codex run '--' --version      # the same in PowerShell
+```
+
+PowerShell drops an unquoted `--` before CCA sees it, so there the `--` that stands for "no name" has to be quoted. After a name, `--` is optional.
+
+### `cca codex logout <name>`
+
+Runs `codex logout` for the profile.
+
+### `cca codex remove <name>` (or `cca codex rm`)
+
+Signs the profile out with Codex, which deletes its `auth.json` or its Keychain or Credential Manager entry. Then it checks that the profile is signed out, moves its folder to the Trash (the Recycle Bin on Windows), and drops its bindings and the Codex default if it was the default. Nothing is deleted outright.
+
+It refuses while Codex is using the folder: on macOS it checks with `lsof`; on Windows, where that cannot be told, it asks when any `codex` process runs. It also refuses when codex is not found (it could not sign out first) and inside a Codex sandbox.
+
+Before you delete `~/.claude-accounts/codex` by hand, sign every profile out (`cca codex logout <name>`); otherwise a login kept in the Keychain or the Credential Manager stays behind.
+
+### `cca codex wrapper on|off|status`
+
+`on` makes plain `codex` a shell function that picks the profile, in this shell and in new terminals. It warns when `codex` is already an alias or a function of yours. `off` removes it; terminals that are already open keep it until they restart. The wrapper is off by default, so `codex` stays the installed program for anyone who did not ask for it.
+
+### Exit codes
+
+`0` on success and `1` for a usage or validation error. `127` means codex was not found, the code a shell uses for a missing command, so a script can tell it from Codex's own exit code `2` for bad arguments. `cca codex run`, `login`, `logout` and the wrapper pass Codex's own exit code through.
+
 ## Version
 
 ### `cca version` (or `cca --version`)
@@ -238,6 +361,8 @@ Prints the installed version, for example `cca 0.1.12`. It works without jq, wit
 | `CCA_ACCOUNT` | both | The account `cca use` sets. When it is in the environment before the shell starts, that shell uses the account, unless `cca use` picks another; the desktop app's *New Terminal* works this way. On Windows, `cca.ps1` takes it over when it loads and removes it from the environment; the desktop app's terminal loads `cca.ps1` itself when the PowerShell profile does not. A name that is not an account makes `claude` stop with an error. |
 | `CCA_CLAUDE_EXE` | Windows | Path to the Claude desktop app's `Claude.exe`, when it is not in a usual install folder. |
 | `CCA_HOME` | both | Where CCA keeps its data (default `~/.claude-accounts`). |
+| `CCA_CODEX_ACCOUNT` | both | The Codex profile `cca codex use` sets for this terminal. When it is in the environment, that profile is used, as with `cca codex use`. |
+| `CCA_CODEX_BIN` | both | Path to the codex program, when it is not the `codex` on `PATH`. |
 
 Mainly for tests and unusual setups:
 

@@ -86,8 +86,9 @@ function Get-CcaProfiles {
     }
 }
 
-function Get-CcaBindings {
-    $f = Join-Path $script:CCA_HOME 'bindings'
+# $file is the bindings file (default: Claude's; `cca codex` passes its own).
+function Get-CcaBindings([string]$file = (Join-Path $script:CCA_HOME 'bindings')) {
+    $f = $file
     if (Test-Path -LiteralPath $f) {
         foreach ($line in (Get-Content -LiteralPath $f)) {
             if (-not $line) { continue }
@@ -98,20 +99,23 @@ function Get-CcaBindings {
     }
 }
 
-function Save-CcaBindings($items) {
+function Save-CcaBindings($items, [string]$file = (Join-Path $script:CCA_HOME 'bindings')) {
     $text = ''
     foreach ($b in @($items)) { $text += "$($b.Path)`t$($b.Name)`n" }
-    New-Item -ItemType Directory -Force -Path $script:CCA_HOME | Out-Null
-    Write-CcaFile (Join-Path $script:CCA_HOME 'bindings') $text
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
+    Write-CcaFile $file $text
 }
 
-# The closest bound folder at or above $dir, or $null.
-function Get-CcaBound([string]$dir) {
+# The closest bound folder at or above $dir in bindings file $file (default:
+# Claude's), or $null.
+function Get-CcaBound([string]$dir, [string]$file = (Join-Path $script:CCA_HOME 'bindings')) {
     $dir = Get-CcaFullPath $dir
     $best = $null
-    foreach ($b in (Get-CcaBindings)) {
+    # '\' on Windows, as before; '/' where pwsh runs on macOS.
+    $sep = [IO.Path]::DirectorySeparatorChar
+    foreach ($b in (Get-CcaBindings $file)) {
         $p = Get-CcaFullPath $b.Path
-        if ($dir -ieq $p -or $dir.StartsWith($p + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        if ($dir -ieq $p -or $dir.StartsWith($p + $sep, [StringComparison]::OrdinalIgnoreCase)) {
             if (-not $best -or $p.Length -gt (Get-CcaFullPath $best.Path).Length) { $best = $b }
         }
     }
@@ -1056,6 +1060,739 @@ function Invoke-CcaAutobackup($a) {
     }
 }
 
+# ---- Codex CLI profiles (beta) -----------------------------------------
+# `cca codex ...` keeps several OpenAI Codex CLI accounts apart the way Codex
+# supports it: one CODEX_HOME folder per profile, in
+# ~\.claude-accounts\codex\homes\<name>. Codex signs in, stores the login and
+# signs out on its own (codex login, login status, logout). CCA never opens
+# auth.json, the Credential Manager, the Keychain or ~\.codex.
+# Which profile the `codex` wrapper uses, first match wins:
+#   1. CODEX_HOME already set (left as it is)
+#   2. `cca codex use <name>` in this terminal
+#   3. a folder bound with `cca codex bind <name>` (that folder or a parent)
+#   4. the Codex default (`cca codex default <name>`)
+#   5. none: Codex runs with its own ~\.codex
+# The wrapper exists only after `cca codex wrapper on`, so a `codex` of your own
+# stays untouched. Same behaviour as cca.zsh. Windows stays beta until it is
+# checked with the real Codex there.
+
+# Variables that would bypass or move a profile's own login and state. They are
+# removed for every codex that cca starts.
+$script:CCA_CODEX_SCRUB = @('CODEX_SQLITE_HOME', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN',
+    'OPENAI_FEDERATION_RULE_ID', 'OPENAI_IDENTITY_TOKEN_FILE', 'OPENAI_WORKLOAD_IDENTITY_CONTEXT')
+
+function Test-CcaWindows { [Environment]::OSVersion.Platform -eq 'Win32NT' }
+
+# Sets an environment variable of this process, or removes it for $null or ''.
+# [Environment]::SetEnvironmentVariable(name, $null) leaves an empty variable
+# under PowerShell 7, so a removal goes through the Env: drive.
+function Set-CcaEnvVar([string]$name, $value) {
+    if ($null -eq $value -or [string]$value -eq '') { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable($name, [string]$value) }
+}
+
+# Get-CcaFullPath, except that a root folder (C:\ or /) keeps its separator.
+function Get-CcaCodexFullPath([string]$p) {
+    if (-not [IO.Path]::IsPathRooted($p)) { $p = Join-Path (Get-Location).ProviderPath $p }
+    $f = [IO.Path]::GetFullPath($p)
+    $t = $f.TrimEnd('\', '/')
+    if (-not $t -or $t.EndsWith(':')) { $f } else { $t }
+}
+
+function Get-CcaCodexRoot { Join-Path (Get-CcaFullPath $script:CCA_HOME) 'codex' }
+
+function Get-CcaCodexBindFile { Join-Path (Get-CcaCodexRoot) 'bindings' }
+
+function Test-CcaCodexValid([string]$name) { (Test-CcaValid $name) -and $name.Length -le 32 }
+
+function Get-CcaCodexHome([string]$name) { Join-Path (Join-Path (Get-CcaCodexRoot) 'homes') $name }
+
+function Test-CcaCodexExists([string]$name) {
+    (Test-CcaCodexValid $name) -and (Test-Path -LiteralPath (Get-CcaCodexHome $name) -PathType Container)
+}
+
+# Profile names, in the same order on every system.
+function Get-CcaCodexNames {
+    $d = Join-Path (Get-CcaCodexRoot) 'homes'
+    if (-not (Test-Path -LiteralPath $d -PathType Container)) { return }
+    [string[]]$n = @(Get-ChildItem -LiteralPath $d -Directory | ForEach-Object { $_.Name })
+    [Array]::Sort($n, [StringComparer]::Ordinal)
+    $n
+}
+
+# The Codex default profile, or $null.
+function Get-CcaCodexDefault {
+    $f = Join-Path (Get-CcaCodexRoot) 'default-name'
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $null }
+    $n = Get-Content -LiteralPath $f -Raw
+    if ($n) { $n = $n.Trim() }
+    if ($n) { $n } else { $null }
+}
+
+# The codex program: $env:CCA_CODEX_BIN, else `codex` on PATH as a program
+# (codex.exe, or npm's codex.cmd; never npm's codex.ps1 or a function, so the
+# wrapper cannot call itself). $null when there is none.
+function Get-CcaCodexBin {
+    $b = [Environment]::GetEnvironmentVariable('CCA_CODEX_BIN')
+    if ($b) {
+        if (Test-Path -LiteralPath $b -PathType Leaf) { return $b }
+        return $null
+    }
+    $c = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { $c.Source } else { $null }
+}
+
+# codex not found: exit code 127, the shell's code for a missing command, so a
+# script can tell it from codex's own exit code 2 for bad arguments (WP0).
+function Write-CcaCodexNoBin {
+    Write-CcaErr 'codex not found. Install the Codex CLI, or set CCA_CODEX_BIN to its path.'
+    $global:LASTEXITCODE = 127
+}
+
+function Write-CcaCodexHint {
+    $n = @(Get-CcaCodexNames)
+    if ($n.Count) { Write-CcaErr ('Codex profiles: ' + ($n -join ', ')) }
+    else { Write-CcaErr 'no Codex profiles yet. Create one: cca codex add <name>' }
+}
+
+# Runs $block with CODEX_HOME set for profile $name ('' = none: CODEX_HOME
+# removed) and the variables in CCA_CODEX_SCRUB removed, then puts every one back.
+function Invoke-CcaCodexEnv([string]$name, [scriptblock]$block) {
+    $vars = @('CODEX_HOME') + $script:CCA_CODEX_SCRUB
+    $old = @{}
+    foreach ($v in $vars) { $old[$v] = [Environment]::GetEnvironmentVariable($v) }
+    try {
+        foreach ($v in $script:CCA_CODEX_SCRUB) { Set-CcaEnvVar $v $null }
+        if ($name) { Set-CcaEnvVar 'CODEX_HOME' (Get-CcaCodexHome $name) } else { Set-CcaEnvVar 'CODEX_HOME' $null }
+        & $block
+    } finally {
+        foreach ($v in $vars) { Set-CcaEnvVar $v $old[$v] }
+    }
+}
+
+# Runs codex in this terminal with profile $name ('' = none), so its output,
+# input and exit code are codex's own.
+function Invoke-CcaCodexExec([string]$name, $codexArgs) {
+    if ($null -eq $codexArgs) { $codexArgs = @() }
+    $bin = Get-CcaCodexBin
+    if (-not $bin) { Write-CcaCodexNoBin; return }
+    $block = { & $bin @codexArgs }.GetNewClosure()
+    Invoke-CcaCodexEnv $name $block
+}
+
+# Starts codex for profile $name as a process of its own, with no window, its
+# input and output redirected and the same environment rules as above. Nothing
+# in this terminal changes, $LASTEXITCODE included. Returns the process or $null.
+function Start-CcaCodexProc([string]$name, [string]$argLine) {
+    $bin = Get-CcaCodexBin
+    if (-not $bin) { return $null }
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $bin
+    $psi.Arguments = $argLine
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    foreach ($v in $script:CCA_CODEX_SCRUB) { [void]$psi.EnvironmentVariables.Remove($v) }
+    $psi.EnvironmentVariables['CODEX_HOME'] = Get-CcaCodexHome $name
+    try { [Diagnostics.Process]::Start($psi) } catch { $null }
+}
+
+# Runs `codex <argLine>` for profile $name without output and returns its exit
+# code, or $null when it could not run or took longer than $ms.
+function Invoke-CcaCodexQuiet([string]$name, [string]$argLine, [int]$ms = 60000) {
+    $p = Start-CcaCodexProc $name $argLine
+    if (-not $p) { return $null }
+    try {
+        $p.StandardInput.Close()
+        $p.BeginOutputReadLine()
+        $p.BeginErrorReadLine()
+        if (-not $p.WaitForExit($ms)) {
+            try { $p.Kill() } catch {}
+            return $null
+        }
+        $p.WaitForExit()
+        return $p.ExitCode
+    } catch {
+        return $null
+    } finally {
+        $p.Dispose()
+    }
+}
+
+# $true, $false, or $null when codex is not found, from the exit code of
+# `codex login status` (0 = signed in; WP0). A missing home folder also makes
+# Codex exit 1, so it is checked first and counts as signed out.
+function Test-CcaCodexLogged([string]$name) {
+    if (-not (Test-Path -LiteralPath (Get-CcaCodexHome $name) -PathType Container)) { return $false }
+    if (-not (Get-CcaCodexBin)) { return $null }
+    $rc = Invoke-CcaCodexQuiet $name 'login status'
+    if ($null -eq $rc) { return $null }
+    $rc -eq 0
+}
+
+# Reads app-server lines until the reply to request $id, or until $end.
+# Returns that line, or $null.
+function Read-CcaCodexReply($p, [datetime]$end, [int]$id) {
+    while ($true) {
+        $ms = [int](($end - (Get-Date)).TotalMilliseconds)
+        if ($ms -le 0) { return $null }
+        $t = $p.StandardOutput.ReadLineAsync()
+        if (-not $t.Wait($ms)) { return $null }
+        $line = $t.Result
+        if ($null -eq $line) { return $null }
+        if ($line -match ('"id"\s*:\s*' + $id + '[^0-9]')) { return $line }
+    }
+}
+
+# Profile $name's signed-in account as "a***@example.com (plan)", asked from
+# Codex's own app-server (account/read without a token refresh). $null when it
+# cannot tell within 10 seconds. The full address is never returned.
+function Get-CcaCodexIdentity([string]$name) {
+    $p = Start-CcaCodexProc $name 'app-server'
+    if (-not $p) { return $null }
+    $end = (Get-Date).AddSeconds(10)
+    $line = $null
+    try {
+        $p.BeginErrorReadLine()
+        $in = $p.StandardInput
+        $in.WriteLine('{"method":"initialize","id":0,"params":{"clientInfo":{"name":"cca","title":"CCA","version":"' + $script:CCA_VERSION + '"}}}')
+        $in.Flush()
+        if (Read-CcaCodexReply $p $end 0) {
+            $in.WriteLine('{"method":"initialized","params":{}}')
+            $in.WriteLine('{"method":"account/read","id":1,"params":{"refreshToken":false}}')
+            $in.Flush()
+            $line = Read-CcaCodexReply $p $end 1
+        }
+    } catch {
+        $line = $null
+    } finally {
+        # Codex stops when its input closes; the kill is for one that does not.
+        try { $p.StandardInput.Close() } catch {}
+        try { if (-not $p.WaitForExit(2000)) { $p.Kill() } } catch {}
+        $p.Dispose()
+    }
+    if (-not $line) { return $null }
+    $email = $null
+    $plan = $null
+    if ($line -match '"email"\s*:\s*"([^"]*)"') { $email = $Matches[1] }
+    if ($line -match '"planType"\s*:\s*"([^"]*)"') { $plan = $Matches[1] }
+    if (-not $email -and $line -match '"type"\s*:\s*"apiKey"') { return 'an API key' }
+    $i = if ($email) { $email.IndexOf('@') } else { -1 }
+    if ($i -lt 1 -or $i -ge $email.Length - 1) { return $null }
+    $masked = $email.Substring(0, 1) + '***@' + $email.Substring($i + 1)
+    if ($plan) { "$masked ($plan)" } else { $masked }
+}
+
+# Takes the sign-in lock: one `cca codex login` at a time, because every browser
+# sign-in uses the same callback port. A lock whose PowerShell is gone, or that
+# this one left behind, is taken over. Returns $true when taken.
+function Enter-CcaCodexLock {
+    $lock = Join-Path (Get-CcaCodexRoot) '.login.lock'
+    try {
+        $fs = [IO.File]::Open($lock, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        $b = [Text.Encoding]::ASCII.GetBytes([string]$PID)
+        $fs.Write($b, 0, $b.Length)
+        $fs.Close()
+        return $true
+    } catch {}
+    $old = $null
+    try { $old = ([string](Get-Content -LiteralPath $lock -Raw)).Trim() } catch {}
+    if ($old -match '^\d{1,9}$' -and [int]$old -ne $PID -and (Get-Process -Id ([int]$old) -ErrorAction SilentlyContinue)) {
+        Write-CcaFail "another 'cca codex login' is running (PID $old). Finish it first."
+        return $false
+    }
+    Write-CcaFile $lock ([string]$PID)
+    $true
+}
+
+# Prints the store CCA wrote into profile $name's config.toml.
+function Get-CcaCodexStore([string]$name) {
+    $f = Join-Path (Get-CcaCodexHome $name) 'config.toml'
+    if (Test-Path -LiteralPath $f -PathType Leaf) {
+        foreach ($line in (Get-Content -LiteralPath $f)) {
+            if ($line -cmatch '^\s*cli_auth_credentials_store\s*=\s*"(file|keyring|auto|ephemeral)"') { return $Matches[1] }
+        }
+    }
+    'unknown'
+}
+
+# The folders bound to profile $name.
+function Get-CcaCodexFolders([string]$name) {
+    Get-CcaBindings (Get-CcaCodexBindFile) | Where-Object { $_.Name -ceq $name } | ForEach-Object { [string]$_.Path }
+}
+
+# The profile `codex` uses here: @{ Name; Why }. Name is '' for none (Codex's
+# own ~\.codex) and '-env-' when CODEX_HOME is already set ('-env-' is not a
+# valid profile name, so it cannot clash).
+function Resolve-CcaCodexProfile {
+    if ($env:CODEX_HOME) { return [pscustomobject]@{ Name = '-env-'; Why = 'CODEX_HOME from the environment' } }
+    $use = $global:CCA_CODEX_ACCOUNT
+    if (-not $use) { $use = $env:CCA_CODEX_ACCOUNT }
+    if ($use) { return [pscustomobject]@{ Name = [string]$use; Why = 'set in this terminal' } }
+    $hit = Get-CcaBound (Get-Location).ProviderPath (Get-CcaCodexBindFile)
+    if ($hit) { return [pscustomobject]@{ Name = $hit.Name; Why = "folder $($hit.Path)" } }
+    $d = Get-CcaCodexDefault
+    if ($d) { return [pscustomobject]@{ Name = $d; Why = 'default' } }
+    [pscustomobject]@{ Name = ''; Why = "Codex's own ~\.codex" }
+}
+
+# One line of JSON, plain ASCII whatever the console code page is.
+function ConvertTo-CcaCodexJson($doc) {
+    $json = ConvertTo-Json -InputObject $doc -Depth 6 -Compress
+    [regex]::Replace($json, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+}
+
+# Makes folders private to this user where pwsh runs on macOS. On Windows the
+# folders under the user profile already are.
+function Set-CcaCodexPrivate([string[]]$paths, [string]$mode = '700') {
+    if (Test-CcaWindows) { return }
+    & chmod $mode @paths
+}
+
+function Invoke-CcaCodexAdd($a) {
+    $a = @($a)
+    $name = if ($a.Count) { [string]$a[0] } else { '' }
+    $usage = 'usage: cca codex add <name> [--store keyring|file|auto]'
+    if (-not (Test-CcaCodexValid $name) -or $a.Count -gt 3) { Write-CcaFail "$usage  (name: a-z, 0-9, - and _, at most 32)"; return }
+    # The default store: a file on Windows until the Credential Manager is checked
+    # with Codex there; the Keychain on macOS (decision D2).
+    $store = if (Test-CcaWindows) { 'file' } else { 'keyring' }
+    if ($a.Count -gt 1) {
+        if ($a.Count -eq 3 -and $a[1] -ceq '--store' -and $a[2] -cin 'keyring', 'file', 'auto') { $store = [string]$a[2] }
+        else { Write-CcaFail $usage; return }
+    }
+    if (Test-CcaCodexExists $name) { Write-CcaFail "Codex profile '$name' already exists. To sign in again: cca codex login $name"; return }
+    $dir = Get-CcaCodexHome $name
+    $sock = Join-Path (Join-Path $dir 'ipc') 'ipc.sock'
+    # Bytes, not characters: the socket path limit is 104 bytes on macOS (Phase 0 R6).
+    if ([Text.Encoding]::UTF8.GetByteCount($sock) -gt 100) {
+        Write-CcaFail "the folder for '$name' is too deep for Codex ($dir): its socket path would pass the system limit. Use a shorter name."
+        return
+    }
+    try {
+        New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null
+        $root = Get-CcaCodexRoot
+        Set-CcaCodexPrivate @((Get-CcaFullPath $script:CCA_HOME), $root, (Join-Path $root 'homes'), $dir)
+        $cfg = Join-Path $dir 'config.toml'
+        Write-CcaFile $cfg "cli_auth_credentials_store = `"$store`"`n"
+        Set-CcaCodexPrivate @($cfg) '600'
+    } catch {
+        Write-CcaFail "could not create $dir"
+        return
+    }
+    Write-Host "Created Codex profile '$name' (login stored in: $store)."
+    Write-Host "Sign in: cca codex login $name"
+}
+
+function Invoke-CcaCodexLogin($a) {
+    $a = @($a)
+    $name = if ($a.Count) { [string]$a[0] } else { '' }
+    $usage = 'usage: cca codex login <name> [--device-auth]'
+    if (-not (Test-CcaCodexExists $name)) { Write-CcaFail $usage; Write-CcaCodexHint; return }
+    $extra = @()
+    if ($a.Count -eq 2 -and $a[1] -ceq '--device-auth') { $extra = @('--device-auth') }
+    elseif ($a.Count -ne 1) { Write-CcaFail $usage; return }
+    if ($env:CODEX_SANDBOX) { Write-CcaFail 'this terminal runs inside a Codex sandbox. Sign in from a normal terminal.'; return }
+    if (-not (Get-CcaCodexBin)) { Write-CcaCodexNoBin; return }
+    if (-not (Enter-CcaCodexLock)) { return }
+    $rc = 0
+    try {
+        Write-Host "Signing in Codex profile '$name'. The browser tab Codex opens uses the account that browser is signed in to."
+        Write-Host "For a second account, sign that browser out of OpenAI first, then sign in with the other account."
+        Invoke-CcaCodexExec $name (@('login') + $extra)
+        $rc = $global:LASTEXITCODE
+    } finally {
+        # Also after Ctrl-C.
+        Remove-Item -LiteralPath (Join-Path (Get-CcaCodexRoot) '.login.lock') -Force -ErrorAction SilentlyContinue
+    }
+    if ($rc -ne 0) { return }
+    $id = Get-CcaCodexIdentity $name
+    if (-not $id) { $id = 'an account Codex did not name' }
+    Write-Host "Codex profile '$name' is signed in as: $id"
+    Write-Host "If that is the wrong account: cca codex logout $name, then sign in again."
+}
+
+function Show-CcaCodexList($a) {
+    $a = @($a)
+    $def = Get-CcaCodexDefault
+    $names = @(Get-CcaCodexNames)
+    $wrap = Test-Path -LiteralPath (Join-Path (Get-CcaCodexRoot) 'wrapper')
+    $found = [bool](Get-CcaCodexBin)
+    if ($a.Count -eq 1 -and $a[0] -ceq '--json') {
+        $profs = @()
+        foreach ($n in $names) {
+            $profs += [ordered]@{
+                name = $n; home = (Get-CcaCodexHome $n); store = (Get-CcaCodexStore $n)
+                loggedIn = (Test-CcaCodexLogged $n); isDefault = ($n -ceq $def)
+                folders = @(Get-CcaCodexFolders $n)
+            }
+        }
+        $doc = [ordered]@{
+            version = 1; root = (Get-CcaCodexRoot); codexFound = $found
+            default = $def; wrapper = $wrap; profiles = $profs
+        }
+        ConvertTo-CcaCodexJson $doc
+        return
+    }
+    if ($a.Count) { Write-CcaFail 'usage: cca codex list [--json]'; return }
+    if (-not $names.Count) { 'No Codex profiles yet. Create one: cca codex add <name>'; return }
+    $here = (Resolve-CcaCodexProfile).Name
+    foreach ($n in $names) {
+        $l = Test-CcaCodexLogged $n
+        $state = if ($l -eq $true) { 'signed in' } elseif ($l -eq $false) { 'signed out' } else { 'login unknown (codex not found)' }
+        $mark = if ($n -ceq $here) { '*' } else { ' ' }
+        $f = @(Get-CcaCodexFolders $n)
+        $tail = if ($f.Count) { '  ' + ($f -join ', ') } else { '' }
+        '{0} {1,-14} {2,-8} {3}{4}' -f $mark, $n, (Get-CcaCodexStore $n), $state, $tail
+    }
+    $d = if ($def) { $def } else { "none (Codex's own ~\.codex)" }
+    $w = if ($wrap) { 'on' } else { 'off' }
+    "Default: $d. Wrapper: $w."
+}
+
+function Show-CcaCodexStatus($a) {
+    $name = $null
+    $json = $false
+    foreach ($x in @($a)) {
+        if ($x -ceq '--json') { $json = $true }
+        elseif (-not $name) { $name = [string]$x }
+        else { Write-CcaFail 'usage: cca codex status [<name>] [--json]'; return }
+    }
+    if ($name) {
+        if (-not (Test-CcaCodexExists $name)) { Write-CcaFail "no Codex profile '$name'. See: cca codex list"; return }
+        $why = 'named in the command'
+    } else {
+        $r = Resolve-CcaCodexProfile
+        $name = $r.Name
+        $why = $r.Why
+    }
+    $found = [bool](Get-CcaCodexBin)
+    # Read by every profile alike (Phase 0 R3). Not yet checked on Windows.
+    $cands = @(Join-Path (Join-Path $HOME '.agents') 'skills')
+    if (-not (Test-CcaWindows)) { $cands += '/etc/codex' }
+    $roots = @($cands | Where-Object { Test-Path -LiteralPath $_ })
+    [string[]]$envs = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'OPENAI_*' -and $script:CCA_CODEX_SCRUB -notcontains $_.Name } | ForEach-Object { $_.Name })
+    [Array]::Sort($envs, [StringComparer]::Ordinal)
+    $dir = $null
+    $store = $null
+    $logged = $null
+    $id = $null
+    $missing = $false
+    # Only CCA's own profiles are checked. ~\.codex and a CODEX_HOME set by hand
+    # are left alone: even `codex login status` writes into the folder it checks.
+    if ($name -and $name -cne '-env-') {
+        $dir = Get-CcaCodexHome $name
+        if (Test-CcaCodexExists $name) {
+            $store = Get-CcaCodexStore $name
+            $logged = Test-CcaCodexLogged $name
+            if ($logged -eq $true) { $id = Get-CcaCodexIdentity $name }
+        } else {
+            # `cca codex use`, a binding or the default names a profile whose folder
+            # is gone (or a name that cannot be a profile). That is not "signed out",
+            # and codex is not started for it.
+            $missing = $true
+        }
+    } elseif ($name -ceq '-env-') {
+        $dir = $env:CODEX_HOME
+    }
+    if ($json) {
+        $jn = if ($name -and $name -cne '-env-') { $name } else { $null }
+        $doc = [ordered]@{
+            version = 1; name = $jn; reason = $why; home = $dir; homeMissing = $missing
+            store = $store; loggedIn = $logged; account = $id; codexFound = $found
+            sharedRoots = @($roots); env = @($envs)
+        }
+        ConvertTo-CcaCodexJson $doc
+        return
+    }
+    if ($name -ceq '-env-') {
+        Write-Host "Codex profile: none of CCA's. CODEX_HOME is set in this terminal: $dir (CCA leaves it alone)"
+    } elseif (-not $name) {
+        Write-Host "Codex profile: none. Codex uses its own ~\.codex (CCA does not look at it)."
+    } else {
+        Write-Host "Codex profile: $name  ($why)"
+        Write-Host "  Folder:  $dir"
+        if ($missing) {
+            Write-Host "  Its folder is missing, so codex cannot run with it. Make it again: cca codex add $name"
+        } else {
+            Write-Host "  Login stored in: $store"
+            if ($logged -eq $true) {
+                $who = if ($id) { $id } else { 'an account Codex did not name' }
+                Write-Host "  Signed in as: $who"
+            } elseif ($logged -eq $false) {
+                Write-Host "  Signed out. Sign in: cca codex login $name"
+            } else {
+                Write-Host '  Sign-in state unknown: codex not found'
+            }
+        }
+    }
+    if (-not $found) { Write-Host 'codex not found. Install the Codex CLI, or set CCA_CODEX_BIN to its path.' }
+    if ($roots.Count) { Write-Host "Shared by every Codex profile: $($roots -join ', ')" }
+    if ($envs.Count) { Write-Host "Set in this terminal and passed to Codex: $($envs -join ', '). Codex may use a key instead of the profile's sign-in." }
+}
+
+function Invoke-CcaCodexUse($a) {
+    $a = @($a)
+    $name = if ($a.Count) { [string]$a[0] } else { '' }
+    if ($name -ceq '') {
+        $cur = $global:CCA_CODEX_ACCOUNT
+        if (-not $cur) { $cur = $env:CCA_CODEX_ACCOUNT }
+        if ($cur) { Write-Host "This terminal uses Codex profile: $cur  (cca codex use --clear to stop)" }
+        else { Write-Host 'This terminal follows Codex folder bindings and the Codex default. Set one with: cca codex use <name>' }
+        return
+    }
+    if ($name -cin '--clear', '-', 'off') {
+        Remove-Variable -Name CCA_CODEX_ACCOUNT -Scope Global -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath Env:CCA_CODEX_ACCOUNT -ErrorAction SilentlyContinue
+        Write-Host 'This terminal follows Codex folder bindings and the Codex default again.'
+        return
+    }
+    if (-not (Test-CcaCodexExists $name)) { Write-CcaFail "no Codex profile '$name'. See: cca codex list"; return }
+    $global:CCA_CODEX_ACCOUNT = $name
+    Write-Host "This terminal now uses Codex profile: $name"
+}
+
+function Invoke-CcaCodexBind($a) {
+    $a = @($a)
+    $name = if ($a.Count) { [string]$a[0] } else { '' }
+    if (-not $name) { Write-CcaFail 'usage: cca codex bind <name> [folder]'; return }
+    if (-not (Test-CcaCodexExists $name)) { Write-CcaFail "no Codex profile '$name'. See: cca codex list"; return }
+    $dir = if ($a.Count -gt 1) { [string]$a[1] } else { (Get-Location).ProviderPath }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { Write-CcaFail "not a folder: $dir"; return }
+    $dir = Get-CcaCodexFullPath (Resolve-Path -LiteralPath $dir).ProviderPath
+    $f = Get-CcaCodexBindFile
+    $keep = @(Get-CcaBindings $f | Where-Object { (Get-CcaFullPath $_.Path) -ine $dir })
+    $keep += [pscustomobject]@{ Path = $dir; Name = $name }
+    Save-CcaBindings $keep $f
+    Write-Host "$dir and its subfolders now use Codex profile: $name"
+}
+
+function Invoke-CcaCodexUnbind($a) {
+    $a = @($a)
+    $arg = if ($a.Count) { [string]$a[0] } else { (Get-Location).ProviderPath }
+    $dir = Get-CcaCodexFullPath $arg
+    $f = Get-CcaCodexBindFile
+    $all = @(Get-CcaBindings $f)
+    $mine = @($all | Where-Object { (Get-CcaFullPath $_.Path) -ieq $dir })
+    if ($mine.Count) {
+        Save-CcaBindings @($all | Where-Object { (Get-CcaFullPath $_.Path) -ine $dir }) $f
+        Write-Host "Removed the Codex binding on $dir"
+        return
+    }
+    $hit = Get-CcaBound $dir $f
+    if ($hit) { Write-CcaFail "$dir has no Codex binding of its own; it follows $($hit.Path) ($($hit.Name))" }
+    else { Write-CcaFail "no Codex binding on $dir" }
+}
+
+function Invoke-CcaCodexDefault($a) {
+    $a = @($a)
+    $name = if ($a.Count) { [string]$a[0] } else { '' }
+    $f = Join-Path (Get-CcaCodexRoot) 'default-name'
+    if ($name -ceq '') {
+        $d = Get-CcaCodexDefault
+        if ($d) { Write-Host "Codex default profile: $d" }
+        else { Write-Host 'No Codex default: outside bound folders, codex uses its own ~\.codex.' }
+        return
+    }
+    if ($name -ceq '--clear') {
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+        Write-Host 'No Codex default now: outside bound folders, codex uses its own ~\.codex.'
+        return
+    }
+    if (-not (Test-CcaCodexExists $name)) { Write-CcaFail "no Codex profile '$name'. See: cca codex list"; return }
+    Write-CcaFile $f "$name`n"
+    Write-Host "Codex default profile: $name"
+}
+
+# Runs codex with the profile used here: the `codex` wrapper, and
+# `cca codex run` without a name.
+function Invoke-CcaCodexWrap($codexArgs) {
+    if ($null -eq $codexArgs) { $codexArgs = @() }
+    $r = Resolve-CcaCodexProfile
+    $quiet = $env:CCA_QUIET -or [Console]::IsErrorRedirected
+    if ($r.Name -ceq '-env-') {
+        if (-not $quiet) { [Console]::Error.WriteLine("$([char]27)[2mcodex: using CODEX_HOME from the environment$([char]27)[0m") }
+        $bin = Get-CcaCodexBin
+        if (-not $bin) { Write-CcaCodexNoBin; return }
+        & $bin @codexArgs
+        return
+    }
+    $shown = if ($r.Name) { $r.Name } else { 'none' }
+    # A Codex tool shell sets CODEX_THREAD_ID (WP0). Without CODEX_HOME passed on,
+    # the parent session's profile cannot be known.
+    if ($env:CODEX_THREAD_ID) { Write-CcaErr "warning: this runs inside a Codex session that did not pass CODEX_HOME on, so its profile is unknown; using $shown ($($r.Why))." }
+    if ($r.Name -and -not (Test-CcaCodexExists $r.Name)) {
+        Write-CcaFail "Codex profile '$($r.Name)' ($($r.Why)) does not exist. See: cca codex list"
+        return
+    }
+    if (-not $quiet) { [Console]::Error.WriteLine("$([char]27)[2mcodex profile: $shown ($($r.Why))$([char]27)[0m") }
+    Invoke-CcaCodexExec $r.Name $codexArgs
+}
+
+# PowerShell drops an unquoted -- before a function sees it, so `cca codex run
+# -- x` reaches cca as `run x`. A quoted '--' still means "no name".
+function Invoke-CcaCodexRun($a) {
+    $a = @($a)
+    if (-not $a.Count -or $a[0] -ceq '--') { Invoke-CcaCodexWrap @($a | Select-Object -Skip 1); return }
+    $name = [string]$a[0]
+    $rest = @($a | Select-Object -Skip 1)
+    if ($rest.Count -and $rest[0] -ceq '--') { $rest = @($rest | Select-Object -Skip 1) }
+    if (-not (Test-CcaCodexExists $name)) {
+        Write-CcaFail "no Codex profile '$name'. See: cca codex list"
+        Write-CcaErr "To run the profile used here with arguments: cca codex run '--' <args> (PowerShell drops an unquoted --)."
+        return
+    }
+    Invoke-CcaCodexExec $name $rest
+}
+
+function Invoke-CcaCodexLogout($a) {
+    $a = @($a)
+    $name = if ($a.Count) { [string]$a[0] } else { '' }
+    if (-not (Test-CcaCodexExists $name) -or $a.Count -ne 1) { Write-CcaFail 'usage: cca codex logout <name>'; Write-CcaCodexHint; return }
+    if ($env:CODEX_SANDBOX) { Write-CcaFail 'this terminal runs inside a Codex sandbox. Sign out from a normal terminal.'; return }
+    Invoke-CcaCodexExec $name @('logout')
+}
+
+# Removes a profile: signs it out with Codex (which deletes its auth.json, or its
+# Credential Manager or Keychain item), moves its folder to the Recycle Bin and
+# drops its bindings and default.
+function Invoke-CcaCodexRemove($a) {
+    $a = @($a)
+    $name = if ($a.Count) { [string]$a[0] } else { '' }
+    if (-not (Test-CcaCodexExists $name) -or $a.Count -ne 1) { Write-CcaFail 'usage: cca codex remove <name>'; Write-CcaCodexHint; return }
+    if ($env:CODEX_SANDBOX) { Write-CcaFail 'this terminal runs inside a Codex sandbox. Remove the profile from a normal terminal.'; return }
+    if (-not (Get-CcaCodexBin)) {
+        Write-CcaErr "codex not found, so '$name' cannot be signed out first. Install the Codex CLI (or set CCA_CODEX_BIN), then try again."
+        $global:LASTEXITCODE = 127
+        return
+    }
+    $dir = Get-CcaCodexHome $name
+    if (Test-CcaWindows) {
+        # Windows cannot tell which folder a process uses: ask when any codex runs.
+        $pids = @(Get-Process -Name codex -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+        if ($pids.Count) {
+            if ([Console]::IsInputRedirected) { Write-CcaFail "Codex is running (PID $($pids -join ', ')). Quit it first, then try again."; return }
+            $ans = Read-Host "Codex is running (PID $($pids -join ', ')). If it uses profile '$name', quit it first. Remove '$name' anyway? [y/N]"
+            if ($ans -notmatch '^(y|yes)$') { Write-CcaFail "'$name' was not removed."; return }
+        }
+    } elseif (Get-Command lsof -CommandType Application -ErrorAction SilentlyContinue) {
+        $pids = @(& lsof -t +D $dir 2>$null | Where-Object { $_ })
+        $global:LASTEXITCODE = 0
+        if ($pids.Count) { Write-CcaFail "Codex is using profile '$name' (PID $($pids -join ', ')). Quit it first."; return }
+    }
+    [void](Invoke-CcaCodexQuiet $name 'logout')
+    if ((Test-CcaCodexLogged $name) -ne $false) {
+        Write-CcaFail "could not sign out '$name', so it was not removed. Try: cca codex logout $name"
+        return
+    }
+    $eap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Stop'
+        Move-CcaToTrash $dir
+    } catch {
+        Write-CcaFail "could not move $dir to the Recycle Bin: $($_.Exception.Message)"
+        return
+    } finally {
+        $ErrorActionPreference = $eap
+    }
+    $f = Get-CcaCodexBindFile
+    if (Test-Path -LiteralPath $f) { Save-CcaBindings @(Get-CcaBindings $f | Where-Object { $_.Name -cne $name }) $f }
+    if ((Get-CcaCodexDefault) -ceq $name) { Remove-Item -LiteralPath (Join-Path (Get-CcaCodexRoot) 'default-name') -Force -ErrorAction SilentlyContinue }
+    if ($global:CCA_CODEX_ACCOUNT -ceq $name) { Remove-Variable -Name CCA_CODEX_ACCOUNT -Scope Global -ErrorAction SilentlyContinue }
+    Write-Host "Removed Codex profile '$name': signed out and moved its folder to the Recycle Bin."
+}
+
+# Defines the `codex` wrapper in this session.
+function Enable-CcaCodexWrapper {
+    function global:codex {
+        $script:CCA_FAILED = $false
+        $global:LASTEXITCODE = 0
+        try { Invoke-CcaCodexWrap $args }
+        finally { if ($script:CCA_FAILED) { $global:LASTEXITCODE = 1 } }
+    }
+    $global:CCA_CODEX_WRAPPED = $true
+}
+
+function Disable-CcaCodexWrapper {
+    if (-not $global:CCA_CODEX_WRAPPED) { return }
+    Remove-Item -LiteralPath Function:codex -ErrorAction SilentlyContinue
+    Remove-Variable -Name CCA_CODEX_WRAPPED -Scope Global -ErrorAction SilentlyContinue
+}
+
+function Invoke-CcaCodexWrapper($a) {
+    $a = @($a)
+    $act = if ($a.Count) { [string]$a[0] } else { 'status' }
+    $root = Get-CcaCodexRoot
+    $f = Join-Path $root 'wrapper'
+    if ($act -ceq 'on') {
+        if (Get-Alias -Name codex -ErrorAction SilentlyContinue) { Write-CcaErr "warning: 'codex' is an alias in this session. The alias wins over the wrapper until you remove it." }
+        if ((Get-Command codex -CommandType Function -ErrorAction SilentlyContinue) -and -not $global:CCA_CODEX_WRAPPED) {
+            Write-CcaErr "warning: 'codex' was a function of yours. The wrapper replaces it in sessions that load cca."
+        }
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        Set-CcaCodexPrivate @((Get-CcaFullPath $script:CCA_HOME), $root)
+        Write-CcaFile $f ''
+        Enable-CcaCodexWrapper
+        Write-Host "The codex wrapper is on: 'codex' now uses the Codex profile that applies (cca codex use > folder > default), here and in new terminals."
+    } elseif ($act -ceq 'off') {
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+        Disable-CcaCodexWrapper
+        Write-Host "The codex wrapper is off: 'codex' runs as installed. Terminals that are already open keep the wrapper until they restart."
+    } elseif ($act -ceq 'status') {
+        if (Test-Path -LiteralPath $f) { Write-Host 'The codex wrapper is on.' }
+        else { Write-Host 'The codex wrapper is off (cca codex wrapper on to use it).' }
+    } else {
+        Write-CcaFail 'usage: cca codex wrapper on|off|status'
+    }
+}
+
+function Show-CcaCodexHelp {
+    @'
+cca codex - keep several OpenAI Codex CLI accounts apart (beta)
+
+  cca codex [list] [--json]           Codex profiles with sign-in state, default and folders
+  cca codex add <name> [--store keyring|file|auto]
+                                      create a profile (its own CODEX_HOME folder); does not sign in
+  cca codex login <name> [--device-auth]
+                                      sign a profile in with Codex's own login
+  cca codex status [<name>] [--json]  the profile used here, its account (masked) and shared folders
+  cca codex use <name>                use a profile in this terminal   (--clear to stop)
+  cca codex bind <name> [folder]      use a profile in a folder and its subfolders
+  cca codex unbind [folder]           remove a Codex folder binding
+  cca codex default [<name>|--clear]  the profile used everywhere else   (--clear: Codex's own ~\.codex)
+  cca codex run [<name>] [args]       run codex once with a profile
+                                      (no name: the one used here; quote the dashes: cca codex run '--' args)
+  cca codex logout <name>             sign a profile out
+  cca codex remove <name>             sign a profile out and move its folder to the Recycle Bin
+  cca codex wrapper on|off|status     make plain 'codex' use the profile that applies (off by default)
+
+Order: CODEX_HOME already set > cca codex use > folder binding > Codex default > ~\.codex.
+CCA never opens Codex's login files, the Credential Manager or ~\.codex. The ChatGPT desktop app is not covered.
+'@ | Write-Host
+}
+
+function Invoke-CcaCodex($a) {
+    $a = @($a)
+    $sub = if ($a.Count) { [string]$a[0] } else { 'list' }
+    $rest = @($a | Select-Object -Skip 1)
+    if ($sub -cin 'list', 'ls') { Show-CcaCodexList $rest }
+    elseif ($sub -ceq 'add') { Invoke-CcaCodexAdd $rest }
+    elseif ($sub -ceq 'login') { Invoke-CcaCodexLogin $rest }
+    elseif ($sub -ceq 'status') { Show-CcaCodexStatus $rest }
+    elseif ($sub -ceq 'use') { Invoke-CcaCodexUse $rest }
+    elseif ($sub -ceq 'bind') { Invoke-CcaCodexBind $rest }
+    elseif ($sub -ceq 'unbind') { Invoke-CcaCodexUnbind $rest }
+    elseif ($sub -ceq 'default') { Invoke-CcaCodexDefault $rest }
+    elseif ($sub -ceq 'run') { Invoke-CcaCodexRun $rest }
+    elseif ($sub -ceq 'logout') { Invoke-CcaCodexLogout $rest }
+    elseif ($sub -cin 'remove', 'rm') { Invoke-CcaCodexRemove $rest }
+    elseif ($sub -ceq 'wrapper') { Invoke-CcaCodexWrapper $rest }
+    elseif ($sub -cin 'help', '-h', '--help') { Show-CcaCodexHelp }
+    else { Write-CcaFail "unknown codex command '$sub'"; Show-CcaCodexHelp }
+}
+
 function Show-CcaVersion {
     if ($script:CCA_VERSION -notmatch '^\d+\.\d+\.\d+') { Write-CcaFail "this copy of cca has no valid version ('$($script:CCA_VERSION)')"; return }
     Write-Output "cca $($script:CCA_VERSION)"
@@ -1084,6 +1821,7 @@ cca - switch Claude Code between accounts (Windows)
   cca restore <name> [snap] [-n] [--account <uuid>]
                              bring an account's conversations back (never overwrites; -n: dry run)
   cca autobackup on|off|status   a daily backup at 13:00
+  cca codex ...              keep several OpenAI Codex CLI accounts apart (beta): cca codex help
   cca version                show the installed CCA version (also: cca --version)
 
 Order: cca use > folder binding > default account (~\.claude).
@@ -1117,6 +1855,7 @@ function cca {
         'backup'  { Invoke-CcaBackup $rest }
         'restore' { Invoke-CcaRestore $rest }
         'autobackup' { Invoke-CcaAutobackup $rest }
+        'codex'   { Invoke-CcaCodex $rest }
         { $_ -in 'version', '--version' } { Show-CcaVersion }
         { $_ -in 'help', '-h', '--help' } { Show-CcaHelp }
         default   { Write-CcaFail "unknown command '$cmd'"; Show-CcaHelp }
@@ -1150,12 +1889,21 @@ function claude {
     }
 }
 
+# The `codex` wrapper exists only while ~\.claude-accounts\codex\wrapper does
+# (`cca codex wrapper on`, decision D6); after `wrapper off` a reload drops it.
+if (Test-Path -LiteralPath (Join-Path (Join-Path $script:CCA_HOME 'codex') 'wrapper')) { Enable-CcaCodexWrapper }
+else { Disable-CcaCodexWrapper }
+
 Register-ArgumentCompleter -CommandName cca -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
     $words = @($commandAst.CommandElements | ForEach-Object { $_.ToString() })
     $pos = $words.Count - $(if ($wordToComplete) { 1 } else { 0 })
-    $cmds = 'status', 'list', 'add', 'login', 'use', 'bind', 'unbind', 'run', 'signin', 'router', 'app', 'open', 'remove', 'backup', 'restore', 'autobackup', 'version', 'help'
+    $cmds = 'status', 'list', 'add', 'login', 'use', 'bind', 'unbind', 'run', 'signin', 'router', 'app', 'open', 'remove', 'backup', 'restore', 'autobackup', 'codex', 'version', 'help'
     $pick = if ($pos -le 1) { $cmds }
+        elseif ($pos -eq 2 -and $words[1] -eq 'codex') { 'list', 'add', 'login', 'status', 'use', 'bind', 'unbind', 'default', 'run', 'logout', 'remove', 'wrapper', 'help' }
+        elseif ($pos -eq 3 -and $words[1] -eq 'codex' -and $words[2] -in 'login', 'status', 'use', 'bind', 'default', 'run', 'logout', 'remove', 'rm') { Get-CcaCodexNames }
+        elseif ($pos -eq 3 -and $words[1] -eq 'codex' -and $words[2] -in 'list', 'ls') { '--json' }
+        elseif ($pos -eq 3 -and $words[1] -eq 'codex' -and $words[2] -eq 'wrapper') { 'on', 'off', 'status' }
         elseif ($pos -eq 2 -and $words[1] -in 'login', 'use', 'bind', 'run', 'signin', 'app', 'open', 'remove', 'restore') { Get-CcaProfiles }
         elseif ($pos -eq 2 -and $words[1] -in 'list', 'ls') { '--json' }
         elseif ($pos -eq 2 -and $words[1] -eq 'backup') { 'list', '--quiet' }

@@ -117,6 +117,32 @@ It reads `cca list --json` to draw the window. Commands that need the user (`cca
 
 See [backup-restore.md](backup-restore.md).
 
+## Codex CLI profiles (beta)
+
+The OpenAI Codex CLI keeps its login, configuration and sessions in one home folder, `~/.codex`, and reads another location from the `CODEX_HOME` environment variable. `cca codex` uses the same idea as the Claude side: one home folder per profile.
+
+```text
+~/.codex                          Codex's own default; CCA never reads or changes it
+~/.claude-accounts/codex/         made by the first `cca codex add` (or `wrapper on`)
+├── homes/
+│   ├── work/                     CODEX_HOME for "work"
+│   └── personal/                 CODEX_HOME for "personal"
+├── bindings                      folder → Codex profile (separate from Claude's)
+├── default-name                  the Codex default profile
+├── wrapper                       present while the codex wrapper is on
+└── .login.lock                   present while a `cca codex login` runs
+```
+
+- **Codex owns each home folder.** `cca codex add` writes only `config.toml`, with the line that picks the login store. Codex writes everything else there: the login (an `auth.json`, or a Keychain or Credential Manager entry kept for that folder), sessions, logs and caches. CCA learns the sign-in state from the exit code of `codex login status` and the masked account from Codex's app-server; it never opens those files.
+- **Which profile runs.** The order is in the [CLI reference](cli-reference.md#how-codex-picks-a-profile). Unlike the Claude wrapper, which replaces an exported `CLAUDE_CONFIG_DIR`, the Codex wrapper leaves an exported `CODEX_HOME` alone, so a `codex` started inside a Codex session stays on that session's profile.
+- **One environment per call.** Each codex that CCA starts gets the profile's `CODEX_HOME` (or none) and loses the variables that would bypass the profile's login. zsh does this per call with `env -u`; PowerShell sets the process variables around the call and puts them back. Nothing is exported into your shell. In PowerShell, the checks CCA makes on its own (`login status`, the sign-out before `remove`, the account lookup) run as separate processes, so they never change `$LASTEXITCODE`.
+- **Bindings.** The Codex bindings file has the same format and uses the same matching code as Claude's bindings file (`_cca_bound` in `cca.zsh`, `Get-CcaBound` in `cca.ps1`).
+- **Socket path guard.** Codex opens a socket at `<home>/ipc/ipc.sock`, and macOS limits socket paths to 104 bytes, so `cca codex add` refuses a profile whose socket path would pass 100 bytes.
+- **Real paths.** On macOS the profile path is resolved to its real location (symlinks followed) when it is used, because Codex keys a Keychain login to the real path. A signed-in home folder is never moved: `remove` signs the profile out before it moves the folder to the Trash.
+- **Sign-ins one at a time.** Every browser sign-in uses the same local callback port, so `cca codex login` holds `.login.lock` while it runs. A lock left by a shell that is gone is taken over.
+- **The wrapper is opt-in.** The `codex` function is defined only while `~/.claude-accounts/codex/wrapper` exists, so the installed `codex` stays untouched for anyone who does not turn it on.
+- **Kept out of the rest of CCA.** `cca backup` does not copy Codex profiles, `cca list --json` and the CCA desktop app do not show them, and a CCA version without `cca codex` ignores the `codex` folder.
+
 ## File layout
 
 ### macOS
@@ -133,6 +159,9 @@ See [backup-restore.md](backup-restore.md).
 | `~/.claude-accounts/backups/` | Backup snapshots, `backup.log` and `autobackup.log` |
 | `~/.claude-accounts/app-state` | The Claude version and open copies `cca update` saw last |
 | `~/.claude-accounts/autoupdate.log` | The autoupdate log |
+| `~/.claude-accounts/codex/homes/<name>/` | Each Codex profile's home folder (`CODEX_HOME`) |
+| `~/.claude-accounts/codex/bindings`, `default-name` | Codex folder bindings and the Codex default |
+| `~/.claude-accounts/codex/wrapper`, `.login.lock` | Present while the `codex` wrapper is on, and while a `cca codex login` runs |
 | `~/Applications/Claude <Name>.app` | Launchers made by `cca app` |
 | `~/Library/LaunchAgents/dev.cca.backup.plist` | The daily backup job, while autobackup is on |
 | `~/Library/LaunchAgents/dev.cca.update.plist` | The autoupdate job, while autoupdate is on |
@@ -148,6 +177,7 @@ See [backup-restore.md](backup-restore.md).
 | `~\.claude-accounts\desktop\<name>\` | Each Claude app copy's data folder |
 | `~\.claude-accounts\colors\<name>.txt`, `icons\<name>.ico` | Each account's colour and tinted icon |
 | `~\.claude-accounts\backups\` | Backup snapshots and `backup.log` |
+| `~\.claude-accounts\codex\` | Codex profiles, as on macOS |
 | Start menu `Programs\cca\Claude <Name>.lnk` | Launchers made by `cca app` |
 | Task Scheduler task `cca-backup` | The daily backup job, while autobackup is on |
 | PowerShell profile(s) | One line that loads `cca.ps1` |
