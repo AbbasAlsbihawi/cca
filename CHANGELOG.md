@@ -6,6 +6,8 @@ Each entry is taken from the Git tags, the GitHub release notes and the merged p
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
 ### Added
 
 - macOS and Windows (beta): `cca codex` keeps several OpenAI Codex CLI accounts apart, with one Codex home folder (`CODEX_HOME`) per profile in `~/.claude-accounts/codex/homes/<name>`. The commands are `list [--json]`, `add [--store keyring|file|auto]`, `login [--device-auth]`, `status [--json]`, `use`, `bind`, `unbind`, `default`, `run`, `logout`, `remove` and `wrapper on|off|status`. Which profile `codex` uses: a `CODEX_HOME` already set, then `cca codex use`, then a folder binding, then the Codex default, then Codex's own `~/.codex`.
@@ -17,6 +19,10 @@ Each entry is taken from the Git tags, the GitHub release notes and the merged p
 ### Changed
 
 - Tests: both suites cover `cca codex` with a stub `codex` and drop every inherited `CODEX_*` and `OPENAI_*` variable before the first test. The codex tests keep their home in a short throwaway folder (under `/tmp`, or at the drive root on Windows), because `cca codex add` refuses socket paths over 100 bytes.
+
+### Fixed
+
+- macOS: the Add Account sheet now checks the account name as Windows does (lowercase letters, digits, `-` and `_`) and shows the rule, so a name like "Max App" no longer opens Terminal only to be refused by `cca add`.
 
 ## [0.2.1] - 2026-11-18
 
@@ -170,7 +176,8 @@ First release.
 - Windows PowerShell port: `cca.ps1`, `install.ps1` and `uninstall.ps1` ([#1](https://github.com/AbbasAlsbihawi/cca/pull/1), by [AhmedAbasss](https://github.com/AhmedAbasss)).
 - Claude Accounts: one desktop app for macOS and Windows, with automatic updates ([#2](https://github.com/AbbasAlsbihawi/cca/pull/2)).
 
-[Unreleased]: https://github.com/AbbasAlsbihawi/cca/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/AbbasAlsbihawi/cca/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/AbbasAlsbihawi/cca/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/AbbasAlsbihawi/cca/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/AbbasAlsbihawi/cca/compare/v0.1.12...v0.2.0
 [0.1.12]: https://github.com/AbbasAlsbihawi/cca/compare/v0.1.11...v0.1.12

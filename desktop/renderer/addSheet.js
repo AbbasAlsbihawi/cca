@@ -25,12 +25,10 @@ export function openAddSheet(sheet, close) {
   const go = el('button', 'primary', 'Add in Terminal'); go.type = 'button';
   go.disabled = true;
   // Same rule as cca: lowercase letters, digits, - and _, starting with a letter or digit.
-  // Windows only: the macOS interface keeps its old behaviour.
   const NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;
   const hint = el('div', 'help', 'Lowercase letters, digits, - and _ only.');
   name.addEventListener('input', () => {
     const v = name.value.trim();
-    if (!IS_WINDOWS) { go.disabled = !v; return; }
     go.disabled = !NAME_RE.test(v);
     hint.classList.toggle('bad', !!v && !NAME_RE.test(v));
   });
@@ -55,7 +53,7 @@ export function openAddSheet(sheet, close) {
   });
 
   const form = el('div', 'form');
-  field(form, 'Name:', name, IS_WINDOWS ? hint : null);
+  field(form, 'Name:', name, hint);
   field(form, 'Email:', email);
   form.append(el('span', 'lbl', 'Sign-in:'), ssoWrap);
   const actions = el('div', 'sheet-actions');
