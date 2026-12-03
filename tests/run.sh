@@ -15,6 +15,10 @@ REPO=${${(%):-%x}:A:h:h}
 # cca keeps any CCA_* it inherits, and Claude Code exports CCA_HOME. Drop them
 # all, so cca falls back to the throwaway HOME below and not the real accounts.
 unset -m 'CCA_*'
+# The same for Codex: no CODEX_HOME, key or token of the real session may reach
+# `cca codex` or the stub codex.
+unset -m 'CODEX_*'
+unset -m 'OPENAI_*'
 unset CLAUDE_CONFIG_DIR
 # Inside TMPDIR (macOS mktemp -d alone ignores it), so every file a test writes
 # stays in the temporary folder the caller chose.
@@ -898,6 +902,524 @@ if (( $+commands[osacompile] )) && (( $+commands[codesign] )); then
 else
   skip "router app build (osacompile or codesign missing)"
 fi
+
+# 27. cca codex: Codex CLI profiles, one CODEX_HOME per profile. A stub codex
+# stands in for the real one, which no test may start.
+# `cca codex add` refuses a profile whose socket path (<home>/ipc/ipc.sock) is
+# longer than 100 bytes. Under the suite's TMPDIR every home is longer than
+# that, so these tests keep their HOME in a short folder under /tmp; the stub,
+# its log, the Trash and the bound folders stay in $T.
+CX=$(mktemp -d /tmp/ccx.XXXXXX) || exit 1
+CX=${CX:A}
+[[ $CX == (/private|)/tmp/ccx.?* && -d $CX ]] || exit 1
+trap 'rm -rf "$T" "$CX"' EXIT INT TERM
+H0=$H A0=$A
+H=$CX/h A=$H/.claude-accounts
+CC=$T/cxctl CL=$T/cxctl/log
+CW=$A/codex/homes/work CP=$A/codex/homes/personal C3=$A/codex/homes/third
+
+# Fresh fake HOME (mk_home) plus the stub codex and a stub lsof. Files in $CC
+# steer the stubs: login-fail, login-int and logout-noop (exist = on), app
+# (error | apikey | exit | die | hang) and lsof (the PIDs lsof prints). The stub
+# codex logs every call to $CL.
+cx_home() {
+  mk_home
+  rm -rf $CC $T/trash
+  mkdir -p $CC $T/work/proj/sub
+  cat > $T/bin/codex <<'EOF'
+#!/bin/sh
+C=${0%/*}/../cxctl
+echo "HOME=${CODEX_HOME-UNSET} ARGS=$*" >> "$C/log"
+case "$1 $2" in
+  "login status")
+    [ -e "$CODEX_HOME/.signed" ] && { echo "Logged in using ChatGPT" >&2; exit 0; }
+    echo "Not logged in" >&2; exit 1 ;;
+  "login "*)
+    [ -e "$C/login-int" ] && { kill -INT $PPID; sleep 1; exit 130; }
+    [ -e "$C/login-fail" ] && exit 7
+    : > "$CODEX_HOME/.signed"; echo "LOGIN ARGS=$*"; exit 0 ;;
+  "logout "*)
+    [ -e "$C/logout-noop" ] || rm -f "$CODEX_HOME/.signed"
+    exit 0 ;;
+  "app-server "*)
+    mode=$(cat "$C/app" 2>/dev/null)
+    [ "$mode" = hang ] && exec sleep 30
+    [ "$mode" = exit ] && exit 3
+    while read -r line; do
+      [ "$mode" = die ] && exit 3
+      case $line in
+        *'"id":0'*) echo '{"id":0,"result":{"userAgent":"stub"}}' ;;
+        *'"id":1'*)
+          case $mode in
+            error)  echo '{"id":1,"error":{"code":-32600,"message":"no"}}' ;;
+            apikey) echo '{"id":1,"result":{"account":{"type":"apiKey"},"requiresOpenaiAuth":true}}' ;;
+            *)      echo '{"id":1,"result":{"account":{"type":"chatgpt","email":"someone@example.com","planType":"plus"},"requiresOpenaiAuth":true}}' ;;
+          esac ;;
+      esac
+    done ;;
+  "bad "*) exit 2 ;;
+  *) echo "HOME=${CODEX_HOME-UNSET} SQLITE=${CODEX_SQLITE_HOME-UNSET} KEY=${CODEX_API_KEY-UNSET} TOKEN=${CODEX_ACCESS_TOKEN-UNSET} FED=${OPENAI_FEDERATION_RULE_ID-UNSET} IDF=${OPENAI_IDENTITY_TOKEN_FILE-UNSET} WIC=${OPENAI_WORKLOAD_IDENTITY_CONTEXT-UNSET} OAK=${OPENAI_API_KEY-UNSET} ARGS=$*" ;;
+esac
+EOF
+  print -r -- '#!/bin/sh
+cat "${0%/*}/../cxctl/lsof" 2>/dev/null
+exit 0' > $T/bin/lsof
+  chmod +x $T/bin/codex $T/bin/lsof
+}
+cxlog() { cat $CL 2>/dev/null }
+# Names, modes and contents of everything in ~/.claude-accounts except codex/.
+cx_claude() { ( cd $A && find . -mindepth 1 -path ./codex -prune -o -print | sort | while read -r f; do print -r -- "$f $(mode $f) $([[ -f $f ]] && cksum < $f)"; done ) }
+# Like run, with stderr kept apart in $T/cxerr.
+erun() { env -u CLAUDECODE HOME=$H CCA_TRASH=$T/trash PATH=$T/bin:$PATH REPO=$REPO T=$T zsh -f -c 'source "$REPO/cca.zsh"; '"$SAFE"$'\n'"$1" 2>$T/cxerr }
+# Like run, in an interactive shell: Ctrl-C stops the command, not the shell.
+irun() { env -u CLAUDECODE HOME=$H CCA_TRASH=$T/trash PATH=$T/bin:$PATH REPO=$REPO T=$T zsh -f -i -c 'source "$REPO/cca.zsh"; '"$1" </dev/null 2>&1 }
+# Like run, on a terminal: the wrapper prints its "which profile" line only there.
+pty() { script -q /dev/null env -u CLAUDECODE HOME=$H CCA_TRASH=$T/trash PATH=$T/bin:$PATH REPO=$REPO T=$T zsh -f -c 'source "$REPO/cca.zsh"; '"$1" </dev/null 2>&1 }
+# Without codex: only the system folders, where no codex is installed.
+NOCX='path=(/usr/bin /bin /usr/sbin /sbin); '
+# Every variable cca removes for codex, and OPENAI_API_KEY, which it keeps.
+SCRUB='export CODEX_SQLITE_HOME=s CODEX_API_KEY=k CODEX_ACCESS_TOKEN=t OPENAI_FEDERATION_RULE_ID=f OPENAI_IDENTITY_TOKEN_FILE=i OPENAI_WORKLOAD_IDENTITY_CONTEXT=w OPENAI_API_KEY=o; '
+GONE="SQLITE=UNSET KEY=UNSET TOKEN=UNSET FED=UNSET IDF=UNSET WIC=UNSET"
+
+cx_home; prof personal
+print -r -- "$T/work"$'\t'personal > $A/bindings
+# A ~/.codex of the user's own: cca codex must never touch it.
+mkdir -p $H/.codex; print -r -- own > $H/.codex/auth.json
+OWN0=$(ls -lTR $H/.codex)
+# Stop before any codex test if cca would use a folder outside the throwaway
+# ones, or a codex that is not the stub.
+for out in "${(@f)$(run 'print -rl -- $CCA_HOME $CCA_TRASH "$(_cca_codex_home x)" "$(_cca_codex_bin)"')}"; do
+  [[ $out == $H/* || $out == $T/* ]] || { print -ru2 -- "tests: cca codex would use $out, outside the throwaway folders; stopping"; exit 1 }
+done
+# `cca list --json` as v0.2.1 printed it for this fixture, before `cca codex`
+# existed: it must stay the same byte for byte (A13).
+GOLD='{"version":1,"chromeProfiles":[],"default":"work","colors":["red","orange","yellow","green","teal","blue","purple","pink","gray"],"autobackup":false,"autoupdate":false,"snapshots":[],"accounts":[{"name":"work","isDefault":true,"email":"main@co.com","org":"Co","loggedIn":true,"color":null,"app":null,"chrome":null,"running":false,"folders":[]},{"name":"personal","isDefault":false,"email":null,"org":null,"loggedIn":false,"color":null,"app":null,"chrome":null,"running":false,"folders":["'$T/work'"]}]}'
+eq "codex: cca list --json matches the v0.2.1 line" "$GOLD" "$(run 'cca list --json')"
+CT0=$(cx_claude)
+
+# No profile yet: nothing is created and no codex is started.
+has "codex: no profiles yet" "No Codex profiles yet. Create one: cca codex add <name>" "$(run 'cca codex')"
+eq "codex list --json: no profiles" "{\"version\":1,\"root\":\"$A/codex\",\"codexFound\":true,\"default\":null,\"wrapper\":false,\"profiles\":[]}" "$(run 'cca codex list --json')"
+eq "codex wrapper: off at first, codex is the installed command" "codex: command" "$(run 'whence -w codex')"
+[[ ! -e $A/codex && ! -s $CL ]] && ok "codex: listing creates nothing and starts no codex" || bad "codex: listing creates nothing and starts no codex" "no codex/ folder, no call" "$(ls -A $A/codex 2>&1) $(cxlog)"
+
+# add (A1)
+out=$(run 'cca codex add work'); rc=$?
+yes "codex add exits 0" $rc
+has "codex add: says where the login is kept" "Created Codex profile 'work' (login stored in: keyring)." "$out"
+has "codex add: says how to sign in" "Sign in: cca codex login work" "$out"
+eq "codex add: folder modes 700" "700 700 700" "$(mode $A/codex) $(mode $A/codex/homes) $(mode $CW)"
+eq "codex add: the home holds only config.toml" config.toml "$(ls -A $CW)"
+eq "codex add: config.toml is the store line" 'cli_auth_credentials_store = "keyring"' "$(<$CW/config.toml)"
+eq "codex add: config.toml mode 600" 600 "$(mode $CW/config.toml)"
+eq "codex add: codex/ holds only homes/" homes "$(ls -A $A/codex)"
+eq "codex add: Claude data unchanged" "$CT0" "$(cx_claude)"
+[[ ! -s $CL ]] && ok "codex add: does not start codex" || bad "codex add: does not start codex" "no call" "$(cxlog)"
+eq "codex list --json: one profile" "{\"version\":1,\"root\":\"$A/codex\",\"codexFound\":true,\"default\":null,\"wrapper\":false,\"profiles\":[{\"name\":\"work\",\"home\":\"$CW\",\"store\":\"keyring\",\"loggedIn\":false,\"isDefault\":false,\"folders\":[]}]}" "$(run 'cca codex list --json')"
+out=$(run 'cca codex add personal --store file'); yes "codex add --store file exits 0" $?
+eq "codex add --store file: store line" 'cli_auth_credentials_store = "file"' "$(<$CP/config.toml)"
+run 'cca codex add third --store auto' >/dev/null
+eq "codex add --store auto: store line" 'cli_auth_credentials_store = "auto"' "$(<$C3/config.toml)"
+
+# add: an existing profile (A3)
+print -r -- kept > $CW/note
+out=$(run 'cca codex add work --store file'); rc=$?
+eq "codex add: an existing profile exits 1" 1 $rc
+has "codex add: says the profile exists" "Codex profile 'work' already exists" "$out"
+eq "codex add: the existing profile is untouched" 'cli_auth_credentials_store = "keyring" kept' "$(<$CW/config.toml) $(<$CW/note)"
+rm -f $CW/note
+
+# add: names, options and the socket path guard (A2)
+N32=${(l:32::a:)}
+for n in Work -x 'a b' ../x '' ${N32}a; do
+  out=$(run "cca codex add '$n'"); rc=$?
+  eq "codex add: name '$n' exits 1" 1 $rc
+  has "codex add: name '$n' prints the usage" "usage: cca codex add" "$out"
+done
+for c in 'cca codex add' 'cca codex add x --store vault' 'cca codex add x --store' 'cca codex add x file' 'cca codex add x --store file extra'; do
+  out=$(run "$c"); rc=$?
+  eq "codex add: '$c' exits 1" 1 $rc
+done
+out=$(run "cca codex add $N32"); yes "codex add: a 32-character name is accepted" $?
+eq "codex add: only the valid names got a folder" "$N32 personal third work" "$(ls $A/codex/homes | tr '\n' ' ' | sed 's/ $//')"
+rm -rf $A/codex/homes/$N32
+DEEP=$H/${(l:60::d:)}
+out=$(run "CCA_HOME=$DEEP/.claude-accounts; cca codex add deep"); rc=$?
+eq "codex add: a folder too deep for the socket exits 1" 1 $rc
+has "codex add: says the folder is too deep" "too deep for Codex" "$out"
+[[ ! -e $DEEP ]] && ok "codex add: too deep creates nothing" || bad "codex add: too deep creates nothing" "no folder" "$(ls -AR $DEEP 2>&1)"
+# The limit is in bytes: this path is 90 characters long and 110 bytes.
+U=; repeat 20 U+=é
+out=$(run "LC_ALL=en_US.UTF-8; CCA_HOME=$H/$U/.claude-accounts; cca codex add x"); rc=$?
+eq "codex add: the socket limit counts bytes, not characters" 1 $rc
+[[ ! -e $H/$U ]] && ok "codex add: too many bytes creates nothing" || bad "codex add: too many bytes creates nothing" "no folder" "folder made"
+
+# list and list --json (A8)
+out=$(run 'cd /; cca codex list')
+has "codex list: a profile row" "  work           keyring  signed out" "$out"
+has "codex list: the store of each profile" "  personal       file     signed out" "$out"
+has "codex list: footer without a default" "Default: none (Codex's own ~/.codex). Wrapper: off." "$out"
+eq "codex ls matches list" "$out" "$(run 'cd /; cca codex ls')"
+out=$(run 'cca codex list extra'); eq "codex list: an extra argument exits 1" 1 $?
+: > $CW/.signed
+J=$(run 'cca codex list --json'); rc=$?
+yes "codex list --json exits 0" $rc
+print -r -- $J | jq -e . >/dev/null 2>&1; yes "codex list --json: output parses" $?
+eq "codex list --json: one line" 1 "$(print -r -- $J | wc -l | tr -d ' ')"
+eq "codex json: top-level keys" "codexFound default profiles root version wrapper" "$(jf 'keys | join(" ")')"
+eq "codex json: profile keys" "folders home isDefault loggedIn name store" "$(jf '.profiles[0] | keys | join(" ")')"
+eq "codex json: profiles in name order" "personal third work" "$(jf '[.profiles[].name] | join(" ")')"
+eq "codex json: stores" "file auto keyring" "$(jf '[.profiles[].store] | join(" ")')"
+eq "codex json: loggedIn follows the exit code of codex login status" "false false true" "$(jf '[.profiles[].loggedIn] | join(" ")')"
+eq "codex json: home" $CW "$(jf '.profiles[2].home')"
+has "codex list: signed in" "  work           keyring  signed in" "$(run 'cd /; cca codex list')"
+print -r -- '# my own settings' > $C3/config.toml
+eq "codex json: store unknown when the line is gone" unknown "$(run 'cca codex list --json' | jq -r '.profiles[1].store')"
+print -r -- 'cli_auth_credentials_store = "auto"' > $C3/config.toml
+
+# codex not installed: exit 127, and the lists say so (A8)
+J=$(run "$NOCX"'cca codex list --json'); rc=$?
+yes "codex list --json without codex exits 0" $rc
+eq "codex json: codexFound false without codex" false "$(jf .codexFound)"
+eq "codex json: loggedIn null without codex" "null null null" "$(jf '[.profiles[].loggedIn | tojson] | join(" ")')"
+has "codex list: login unknown without codex" "  work           keyring  login unknown (codex not found)" "$(run "$NOCX"'cd /; cca codex list')"
+for c in 'cca codex run work -- x' 'cca codex run -- x' 'cca codex login work' 'cca codex logout work' 'cca codex remove work'; do
+  out=$(run "$NOCX$c"); rc=$?
+  eq "codex missing: '$c' exits 127" 127 $rc
+  has "codex missing: '$c' says so" "codex not found" "$out"
+done
+[[ -e $CW/.signed ]] && ok "codex missing: remove keeps the profile" || bad "codex missing: remove keeps the profile" "kept" "gone"
+out=$(run "$NOCX"'cca codex status work'); rc=$?
+yes "codex status without codex exits 0" $rc
+has "codex status: says the sign-in state is unknown" "Sign-in state unknown: codex not found" "$out"
+J=$(run "$NOCX"'cca codex status work --json')
+eq "codex status json without codex" "false null" "$(jf '[.codexFound, .loggedIn] | map(tojson) | join(" ")')"
+eq "codex: CCA_CODEX_BIN names the program" "HOME=$CW" "${$(run "$NOCX"'CCA_CODEX_BIN=$T/bin/codex cca codex run work -- x')%% *}"
+out=$(run 'CCA_CODEX_BIN=$T/nope cca codex run work -- x'); eq "codex: a CCA_CODEX_BIN that is not there exits 127" 127 $?
+out=$(run 'CCA_CODEX_BIN=$T/bin cca codex run work -- x'); eq "codex: a CCA_CODEX_BIN that is a folder exits 127" 127 $?
+
+# run: the profile's CODEX_HOME and a scrubbed environment (A4)
+eq "codex run: home set, login variables removed, OPENAI_API_KEY kept" "HOME=$CW $GONE OAK=o ARGS=--version" "$(run "$SCRUB"'cca codex run work -- --version')"
+eq "codex run: nothing changes in the calling shell" "UNSET k" "$(run "$SCRUB"'cca codex run work -- x >/dev/null; print -r -- ${CODEX_HOME-UNSET} $CODEX_API_KEY')"
+eq "codex run: arguments pass through, -- is optional" "ARGS=exec -c a b" "ARGS=${$(run 'cca codex run work exec -c "a b"')#* ARGS=}"
+run 'cca codex run work -- bad' >/dev/null; eq "codex run: the exit code of codex comes back" 2 $?
+out=$(run 'cca codex run nope -- x'); rc=$?
+eq "codex run: an unknown profile exits 1" 1 $rc
+has "codex run: says the profile is unknown" "no Codex profile 'nope'" "$out"
+eq "codex run: a name beats an exported CODEX_HOME" "HOME=$CW" "${$(run 'export CODEX_HOME=$T/elsewhere; cca codex run work -- x')%% *}"
+
+# which profile runs: CODEX_HOME > use > closest binding > default > none (A5)
+eq "codex: no profile -> CODEX_HOME unset, variables still removed" "HOME=UNSET $GONE OAK=o ARGS=x" "$(run "$SCRUB"'cd /; cca codex run -- x')"
+out=$(run 'cca codex default work'); yes "codex default exits 0" $?
+eq "codex default: written to codex/default-name" work "$(<$A/codex/default-name)"
+eq "codex: the default applies" "HOME=$CW" "${$(run 'cd /; cca codex run -- x')%% *}"
+out=$(run 'cca codex bind personal $T/work/proj'); yes "codex bind exits 0" $?
+has "codex bind: message" "$T/work/proj and its subfolders now use Codex profile: personal" "$out"
+eq "codex: a bound folder beats the default" "HOME=$CP" "${$(run 'cd $T/work/proj/sub; cca codex run -- x')%% *}"
+run 'cca codex bind third $T/work/proj/sub' >/dev/null
+eq "codex: the closest binding wins" "HOME=$C3" "${$(run 'cd $T/work/proj/sub; cca codex run -- x')%% *}"
+eq "codex: the outer binding still applies beside it" "HOME=$CP" "${$(run 'cd $T/work/proj; cca codex run -- x')%% *}"
+eq "codex: use beats a binding" "HOME=$CW" "${$(run 'cd $T/work/proj; cca codex use work >/dev/null; cca codex run -- x')%% *}"
+eq "codex: use --clear goes back to the binding" "HOME=$CP" "${$(run 'cd $T/work/proj; cca codex use work >/dev/null; cca codex use --clear >/dev/null; cca codex run -- x')%% *}"
+eq "codex: an exported CODEX_HOME beats use, and codex runs unchanged" "HOME=$T/elsewhere SQLITE=s KEY=k TOKEN=t FED=f IDF=i WIC=w OAK=o ARGS=x" "$(run "$SCRUB"'export CODEX_HOME=$T/elsewhere; cd $T/work/proj; cca codex use work >/dev/null; cca codex run -- x')"
+eq "codex: a CODEX_HOME that is not exported is ignored" "HOME=$CP" "${$(run 'CODEX_HOME=$T/elsewhere; cd $T/work/proj; cca codex run -- x')%% *}"
+out=$(run 'export CODEX_THREAD_ID=t; cd /; cca codex run -- x')
+has "codex: inside a Codex session without CODEX_HOME it warns" "its profile is unknown; using work (default)" "$out"
+has "codex: and still runs" "HOME=$CW" "$out"
+# Claude and Codex keep their own bindings and defaults, also under the same names.
+eq "codex: Claude follows its own binding in a Codex-bound folder" personal "${$(run 'cd $T/work/proj/sub; _cca_resolve')%%$'\t'*}"
+eq "codex: Codex ignores a Claude binding" "HOME=$CW" "${$(run 'cd $T/work; cca codex run -- x')%% *}"
+
+# use
+eq "codex use: shows the profile" "This terminal uses Codex profile: work  (cca codex use --clear to stop)" "$(run 'cca codex use work >/dev/null; cca codex use')"
+has "codex use: shows that none is set" "follows Codex folder bindings and the Codex default" "$(run 'cca codex use')"
+eq "codex use: kept in this shell, not exported" scalar "$(run 'cca codex use work >/dev/null; print -r -- ${(t)CCA_CODEX_ACCOUNT}')"
+eq "codex use: CCA_CODEX_ACCOUNT from the environment picks the profile" "HOME=$CP" "${$(run '( export CCA_CODEX_ACCOUNT=personal; cd /; cca codex run -- x )')%% *}"
+out=$(run 'cca codex use nope'); rc=$?
+eq "codex use: an unknown profile exits 1" 1 $rc
+has "codex use: says the profile is unknown" "no Codex profile 'nope'" "$out"
+
+# bind, unbind and default write only codex/bindings and codex/default-name (A7)
+eq "codex bind: lines in codex/bindings" "$T/work/proj"$'\t'"personal"$'\n'"$T/work/proj/sub"$'\t'"third" "$(<$A/codex/bindings)"
+run 'cca codex bind work $T/work/proj' >/dev/null
+eq "codex bind: binding a folder again replaces its line" "$T/work/proj/sub"$'\t'"third"$'\n'"$T/work/proj"$'\t'"work" "$(<$A/codex/bindings)"
+run 'cca codex bind personal $T/work/proj' >/dev/null
+out=$(run 'cd $T/work/proj; cca codex list')
+has "codex list: * on the profile used here, with its folders" "* personal       file     signed out  $T/work/proj" "$out"
+has "codex list: footer names the default" "Default: work. Wrapper: off." "$out"
+J=$(run 'cca codex list --json')
+eq "codex json: default" work "$(jf .default)"
+eq "codex json: isDefault" "false false true" "$(jf '[.profiles[].isDefault] | join(" ")')"
+eq "codex json: folders" "$T/work/proj" "$(jf '.profiles[0].folders[]')"
+eq "codex json: folders empty array" "[]" "$(jf '.profiles[2].folders | tojson')"
+out=$(run 'cca codex unbind $T/work/proj/sub/deeper'); rc=$?
+eq "codex unbind: a child of a bound folder exits 1" 1 $rc
+has "codex unbind: names the folder it follows" "it follows $T/work/proj/sub (third)" "$out"
+out=$(run 'cd $T/work/proj/sub; cca codex unbind'); rc=$?
+yes "codex unbind: the current folder exits 0" $rc
+has "codex unbind: message" "Removed the Codex binding on $T/work/proj/sub" "$out"
+eq "codex unbind: only that line is gone" "$T/work/proj"$'\t'"personal" "$(<$A/codex/bindings)"
+out=$(run 'cca codex unbind /'); rc=$?
+eq "codex unbind: an unbound folder exits 1" 1 $rc
+has "codex unbind: says there is no binding" "no Codex binding on /" "$out"
+for c in 'cca codex bind' 'cca codex bind nope' 'cca codex bind work $T/nope' 'cca codex default nope'; do
+  out=$(run "$c"); rc=$?
+  eq "codex: '$c' exits 1" 1 $rc
+  has "codex: '$c' prints an error" "cca:" "$out"
+done
+eq "codex default: shows the default" "Codex default profile: work" "$(run 'cca codex default')"
+eq "codex: codex/ holds only its own files" "bindings default-name homes" "$(ls -A $A/codex | tr '\n' ' ' | sed 's/ $//')"
+eq "codex bind, unbind, default: Claude data unchanged" "$CT0" "$(cx_claude)"
+
+# login: codex's own sign-in, one at a time (A9)
+rm -f $CL $CW/.signed
+out=$(run 'cca codex login work'); rc=$?
+yes "codex login exits 0" $rc
+eq "codex login: runs codex login in the profile's home, then asks who signed in" "HOME=$CW ARGS=login"$'\n'"HOME=$CW ARGS=app-server" "$(cxlog)"
+has "codex login: prints the account, masked" "Codex profile 'work' is signed in as: s***@example.com (plus)" "$out"
+hasnt "codex login: never the full address" "someone@" "$out"
+[[ ! -e $A/codex/.login.lock ]] && ok "codex login: lock removed after a sign-in" || bad "codex login: lock removed after a sign-in" "no lock" "lock left"
+rm -f $CL
+out=$(run 'cca codex login work --device-auth'); yes "codex login --device-auth exits 0" $?
+eq "codex login --device-auth: passed to codex" "HOME=$CW ARGS=login --device-auth" "$(cxlog | head -1)"
+rm -f $CL
+for c in 'cca codex login' 'cca codex login nope' 'cca codex login work --bogus' 'cca codex login work --device-auth extra' 'export CODEX_SANDBOX=seatbelt; cca codex login work'; do
+  out=$(run "$c"); rc=$?
+  eq "codex login: '$c' exits 1" 1 $rc
+done
+[[ ! -s $CL && ! -e $A/codex/.login.lock ]] && ok "codex login: a refused sign-in starts no codex and takes no lock" || bad "codex login: a refused sign-in starts no codex and takes no lock" "no call, no lock" "$(cxlog) $(ls -A $A/codex)"
+sleep 30 &
+sp=$!
+print -r -- $sp > $A/codex/.login.lock
+out=$(run 'cca codex login work'); rc=$?
+eq "codex login: exits 1 while another sign-in holds the lock" 1 $rc
+has "codex login: names the other sign-in" "another 'cca codex login' is running (shell PID $sp)" "$out"
+eq "codex login: leaves the other sign-in's lock alone" $sp "$(<$A/codex/.login.lock)"
+[[ ! -s $CL ]] && ok "codex login: starts no codex while locked" || bad "codex login: starts no codex while locked" "no call" "$(cxlog)"
+kill $sp 2>/dev/null; wait $sp 2>/dev/null
+out=$(run 'cca codex login work'); yes "codex login: takes over a lock whose shell is gone" $?
+print -r -- garbage > $A/codex/.login.lock
+out=$(run 'cca codex login work'); yes "codex login: takes over a lock without a PID" $?
+: > $CC/login-fail
+out=$(run 'cca codex login work'); rc=$?
+eq "codex login: the exit code of a failed sign-in comes back" 7 $rc
+hasnt "codex login: a failed sign-in names no account" "is signed in as" "$out"
+[[ ! -e $A/codex/.login.lock ]] && ok "codex login: lock removed after a failed sign-in" || bad "codex login: lock removed after a failed sign-in" "no lock" "lock left"
+rm -f $CC/login-fail
+: > $CC/login-int
+out=$(irun 'cca codex login work')
+hasnt "codex login: Ctrl-C names no account" "is signed in as" "$out"
+[[ ! -e $A/codex/.login.lock ]] && ok "codex login: lock removed after Ctrl-C" || bad "codex login: lock removed after Ctrl-C" "no lock" "lock left"
+rm -f $CC/login-int $A/codex/.login.lock
+
+# status: sign-in state and a masked account from codex's own app-server (A10)
+rm -f $CL
+out=$(erun 'cca codex status work'); rc=$?
+yes "codex status exits 0" $rc
+has "codex status: profile and reason" "Codex profile: work  (named in the command)" "$out"
+has "codex status: folder" "  Folder:  $CW" "$out"
+has "codex status: store" "  Login stored in: keyring" "$out"
+has "codex status: masked account" "  Signed in as: s***@example.com (plus)" "$out"
+hasnt "codex status: never the full address" "someone@" "$out"
+eq "codex status: nothing on stderr" "" "$(<$T/cxerr)"
+eq "codex status: asks codex for the state, then for the account" "HOME=$CW ARGS=login status"$'\n'"HOME=$CW ARGS=app-server" "$(cxlog)"
+J=$(run 'cca codex status work --json')
+print -r -- $J | jq -e . >/dev/null 2>&1; yes "codex status --json: output parses" $?
+eq "codex status json: name, reason, home, store" "work|named in the command|$CW|keyring" "$(jf '[.name, .reason, .home, .store] | join("|")')"
+eq "codex status json: loggedIn, account, codexFound" "true|s***@example.com (plus)|true" "$(jf '[.loggedIn, .account, .codexFound] | map(tostring) | join("|")')"
+hasnt "codex status json: never the full address" "someone@" "$J"
+for m in error exit die; do
+  print -r -- $m > $CC/app
+  out=$(erun 'cca codex status work'); rc=$?
+  yes "codex status: exits 0 when the app-server answers '$m'" $rc
+  has "codex status: account not named when the app-server answers '$m'" "  Signed in as: an account Codex did not name" "$out"
+  eq "codex status: nothing on stderr when the app-server answers '$m'" "" "$(<$T/cxerr)"
+done
+eq "codex status json: account null when codex names none" null "$(run 'cca codex status work --json' | jq '.account')"
+print -r -- apikey > $CC/app
+has "codex status: an API key login is named as such" "  Signed in as: an API key" "$(run 'cca codex status work')"
+print -r -- hang > $CC/app
+integer t0=$SECONDS
+out=$(erun 'cca codex status work'); rc=$?
+(( rc == 0 && SECONDS - t0 <= 20 )) && ok "codex status: gives up on a silent app-server" || bad "codex status: gives up on a silent app-server" "exit 0 within 20 s" "exit $rc after $(( SECONDS - t0 )) s"
+has "codex status: account not named after the timeout" "  Signed in as: an account Codex did not name" "$out"
+eq "codex status: nothing on stderr after the timeout" "" "$(<$T/cxerr)"
+rm -f $CC/app $CL
+out=$(run 'cca codex status personal')
+has "codex status: signed out" "  Signed out. Sign in: cca codex login personal" "$out"
+eq "codex status: no account lookup for a signed-out profile" "HOME=$CP ARGS=login status" "$(cxlog)"
+out=$(run 'cd $T/work/proj; cca codex status')
+has "codex status: the profile used here and why" "Codex profile: personal  (folder $T/work/proj)" "$out"
+out=$(run 'export OPENAI_API_KEY=o OPENAI_BASE_URL=u OPENAI_FEDERATION_RULE_ID=f; OPENAI_LOCAL=l; cca codex status work')
+has "codex status: names the OPENAI_ variables codex will see" "Set in this terminal and passed to Codex: OPENAI_API_KEY, OPENAI_BASE_URL. Codex may use a key" "$out"
+eq "codex status json: env lists exported, unscrubbed OPENAI_ variables" '["OPENAI_API_KEY","OPENAI_BASE_URL"]' "$(run 'export OPENAI_API_KEY=o OPENAI_BASE_URL=u OPENAI_FEDERATION_RULE_ID=f; OPENAI_LOCAL=l; cca codex status work --json' | jq -c .env)"
+eq "codex status json: env empty" '[]' "$(run 'cca codex status work --json' | jq -c .env)"
+eq "codex status json: no shared skills folder yet" false "$(run 'cca codex status work --json' | jq --arg p $H/.agents/skills '.sharedRoots | index($p) != null')"
+mkdir -p $H/.agents/skills
+has "codex status: names the folders every profile shares" "Shared by every Codex profile: $H/.agents/skills" "$(run 'cca codex status work')"
+eq "codex status json: sharedRoots" true "$(run 'cca codex status work --json' | jq --arg p $H/.agents/skills '.sharedRoots | index($p) != null')"
+rm -rf $H/.agents
+rm -f $CL
+out=$(run 'export CODEX_HOME=$T/elsewhere; cca codex status')
+has "codex status: a CODEX_HOME of your own is named" "CODEX_HOME is set in this terminal: $T/elsewhere (CCA leaves it alone)" "$out"
+J=$(run 'export CODEX_HOME=$T/elsewhere; cca codex status --json')
+eq "codex status json: a CODEX_HOME of your own" "null|$T/elsewhere|null" "$(jf '[.name, .home, .loggedIn] | map(tostring) | join("|")')"
+run 'cca codex default --clear' >/dev/null
+[[ ! -e $A/codex/default-name ]] && ok "codex default --clear removes the file" || bad "codex default --clear removes the file" "no file" "file left"
+has "codex default: says there is none" "No Codex default" "$(run 'cca codex default')"
+out=$(run 'cd /; cca codex status')
+has "codex status: no profile" "Codex profile: none. Codex uses its own ~/.codex (CCA does not look at it)." "$out"
+eq "codex status json: no profile" "null|null|null" "$(run 'cd /; cca codex status --json' | jq -r '[.name, .home, .loggedIn] | map(tostring) | join("|")')"
+[[ ! -s $CL ]] && ok "codex status: starts no codex for ~/.codex or a CODEX_HOME of your own" || bad "codex status: starts no codex for ~/.codex or a CODEX_HOME of your own" "no call" "$(cxlog)"
+for c in 'cca codex status nope' 'cca codex status work personal'; do
+  out=$(run "$c"); rc=$?
+  eq "codex status: '$c' exits 1" 1 $rc
+done
+
+# A profile that the default, a binding or `use` still names after its folder
+# was deleted by hand: reported as missing, not as signed out (A8).
+run 'cca codex add gone; cca codex default gone' >/dev/null
+rm -rf $A/codex/homes/gone; rm -f $CL
+out=$(run 'cd /; cca codex status'); rc=$?
+yes "codex status: a missing profile folder exits 0" $rc
+has "codex status: a missing profile folder is reported" "Its folder is missing" "$out"
+hasnt "codex status: a missing folder is not called signed out" "Signed out" "$out"
+J=$(run 'cd /; cca codex status --json')
+eq "codex status json: a missing folder" "gone|true|null|null" "$(jf '[.name, .homeMissing, .loggedIn, .store] | map(tostring) | join("|")')"
+[[ ! -s $CL ]] && ok "codex status: starts no codex for a missing folder" || bad "codex status: starts no codex for a missing folder" "no call" "$(cxlog)"
+eq "codex status json: homeMissing false for a profile that is there" false "$(run 'cca codex status work --json' | jq .homeMissing)"
+# A name that cannot be a profile (here: the folder above the homes) is treated the same.
+rm -f $CL
+out=$(run 'export CCA_CODEX_ACCOUNT=..; cca codex status')
+has "codex status: a name that is no profile name is reported as missing" "Its folder is missing" "$out"
+[[ ! -s $CL ]] && ok "codex status: starts no codex for a name that is no profile name" || bad "codex status: starts no codex for a name that is no profile name" "no call" "$(cxlog)"
+rm -f $CL
+out=$(run 'cd /; cca codex run -- x'); rc=$?
+eq "codex run: a profile whose folder is gone exits 1" 1 $rc
+has "codex run: says the profile does not exist" "Codex profile 'gone' (default) does not exist" "$out"
+[[ ! -s $CL ]] && ok "codex run: starts no codex for a missing folder" || bad "codex run: starts no codex for a missing folder" "no call" "$(cxlog)"
+run 'cca codex default work' >/dev/null
+
+# wrapper: plain `codex` follows the profile only after `cca codex wrapper on` (A6)
+has "codex wrapper status: off" "The codex wrapper is off" "$(run 'cca codex wrapper status')"
+out=$(run 'cca codex wrapper on; whence -w codex'); rc=$?
+yes "codex wrapper on exits 0" $rc
+has "codex wrapper on: message" "The codex wrapper is on" "$out"
+has "codex wrapper on: codex is a function in this shell" "codex: function" "$out"
+[[ -e $A/codex/wrapper ]] && ok "codex wrapper on: marker file written" || bad "codex wrapper on: marker file written" "codex/wrapper" "missing"
+eq "codex wrapper: codex is a function in a new shell" "codex: function" "$(run 'whence -w codex')"
+eq "codex wrapper: runs the profile used here" "HOME=$CP $GONE OAK=o ARGS=x y" "$(run "$SCRUB"'cd $T/work/proj; codex x y')"
+eq "codex wrapper: the default elsewhere" "HOME=$CW" "${$(run 'cd /; codex x')%% *}"
+eq "codex wrapper: leaves an exported CODEX_HOME alone" "HOME=$T/elsewhere" "${$(run 'export CODEX_HOME=$T/elsewhere; codex x')%% *}"
+run 'codex bad' >/dev/null; eq "codex wrapper: the exit code of codex comes back" 2 $?
+eq "codex wrapper: loads its helpers again when they are gone" "HOME=$CW" "${$(run "unfunction -m '_cca_*'; cd /; codex x")%% *}"
+eq "codex wrapper: nothing but codex's output off a terminal" "HOME=$CW $GONE OAK=UNSET ARGS=x" "$(run 'cd /; codex x')"
+has "codex list: footer shows the wrapper" "Default: work. Wrapper: on." "$(run 'cca codex list')"
+eq "codex json: wrapper true" true "$(run 'cca codex list --json' | jq .wrapper)"
+if (( $+commands[script] )); then
+  out=$(pty 'cd /; codex x')
+  has "codex wrapper: says which profile and why on a terminal" "codex profile: work (default)" "$out"
+  has "codex wrapper: then runs codex" "HOME=$CW" "$out"
+  hasnt "codex wrapper: CCA_QUIET hides that line" "codex profile:" "$(pty 'cd /; CCA_QUIET=1 codex x')"
+  has "codex wrapper: says when CODEX_HOME comes from the environment" "codex: using CODEX_HOME from the environment" "$(pty 'export CODEX_HOME=$T/elsewhere; codex x')"
+else
+  skip "codex wrapper line on a terminal (script missing)"
+fi
+has "codex wrapper on: warns about an alias named codex" "'codex' is an alias" "$(run 'alias codex=true; cca codex wrapper on')"
+has "codex wrapper on: warns about a codex function of your own" "'codex' was a shell function of yours" "$(run 'unfunction codex; unset _CCA_CODEX_WRAPPED; codex() { : }; cca codex wrapper on')"
+out=$(run 'cca codex wrapper off; whence -w codex'); rc=$?
+has "codex wrapper off: message" "The codex wrapper is off" "$out"
+has "codex wrapper off: codex is the command again" "codex: command" "$out"
+[[ ! -e $A/codex/wrapper ]] && ok "codex wrapper off: marker file removed" || bad "codex wrapper off: marker file removed" "gone" "still there"
+eq "codex wrapper off: a new shell has no wrapper" "codex: command" "$(run 'whence -w codex')"
+out=$(run 'cca codex wrapper nope'); eq "codex wrapper: an unknown action exits 1" 1 $?
+
+# logout
+rm -f $CL
+out=$(run 'cca codex logout work'); rc=$?
+yes "codex logout exits 0" $rc
+eq "codex logout: runs codex logout in the profile's home" "HOME=$CW ARGS=logout" "$(cxlog)"
+has "codex logout: the profile is signed out" " work           keyring  signed out" "$(run 'cca codex list')"
+rm -f $CL
+for c in 'cca codex logout' 'cca codex logout nope' 'cca codex logout work extra' 'export CODEX_SANDBOX=seatbelt; cca codex logout work' 'export CODEX_SANDBOX=seatbelt; cca codex remove work'; do
+  out=$(run "$c"); rc=$?
+  eq "codex: '$c' exits 1" 1 $rc
+done
+[[ ! -s $CL && -d $CW ]] && ok "codex: a refused logout or remove starts no codex" || bad "codex: a refused logout or remove starts no codex" "no call" "$(cxlog)"
+
+# A decoy login file: its content must never show in anything cca prints (A12)
+CAN=canary-$RANDOM-$RANDOM-$RANDOM
+print -r -- "{\"OPENAI_API_KEY\":\"$CAN\",\"tokens\":{\"access_token\":\"$CAN\"}}" > $CW/auth.json
+print -r -- "{\"OPENAI_API_KEY\":\"$CAN\"}" > $CP/auth.json
+: > $CW/.signed
+out=$(run 'cd $T/work/proj
+cca codex; cca codex list --json; cca codex status; cca codex status --json
+cca codex status work; cca codex status work --json; cca codex run work -- x
+cca codex login work; cca codex logout work; cca codex add work; cca codex bind work $T/nope
+cca codex use work; cca codex default; cca codex wrapper status; cca codex nosuch; cca codex help
+cca; cca list; cca list --json')
+hasnt "codex: a decoy auth.json never shows in what cca prints" $CAN "$out"
+
+# remove: sign out with codex, then the Trash; nothing is deleted outright (A11)
+print -r -- 4242 > $CC/lsof; rm -f $CL
+out=$(run 'cca codex remove personal'); rc=$?
+eq "codex remove: exits 1 while codex has the folder open" 1 $rc
+has "codex remove: names the process" "Codex is using profile 'personal' (PID 4242)" "$out"
+[[ -d $CP && ! -s $CL ]] && ok "codex remove: nothing done while codex has the folder open" || bad "codex remove: nothing done while codex has the folder open" "kept, no call" "$(cxlog)"
+rm -f $CC/lsof
+: > $CP/.signed; : > $CC/logout-noop
+out=$(run 'cca codex remove personal'); rc=$?
+eq "codex remove: exits 1 when codex could not sign out" 1 $rc
+has "codex remove: says it was not removed" "could not sign out 'personal', so it was not removed" "$out"
+[[ -d $CP ]] && ok "codex remove: a profile that is still signed in stays" || bad "codex remove: a profile that is still signed in stays" "kept" "gone"
+rm -f $CC/logout-noop $CL
+run 'cca codex bind third $T/work/proj/sub; cca codex default personal' >/dev/null
+out=$(run 'cca codex remove personal'); rc=$?
+yes "codex remove exits 0" $rc
+has "codex remove: message" "Removed Codex profile 'personal': signed out and moved its folder to the Trash." "$out"
+hasnt "codex remove: the decoy auth.json stays out of the output" $CAN "$out"
+eq "codex remove: signs out with codex first, then checks" "HOME=$CP ARGS=logout"$'\n'"HOME=$CP ARGS=login status" "$(cxlog)"
+[[ ! -e $CP ]] && ok "codex remove: the folder is gone" || bad "codex remove: the folder is gone" "gone" "still there"
+eq "codex remove: one item in the Trash" 1 "$(ls $T/trash | grep -c '^personal\.')"
+eq "codex remove: the folder went to the Trash whole" "auth.json config.toml" "$(ls -A $T/trash/personal.* | tr '\n' ' ' | sed 's/ $//')"
+eq "codex remove: only its bindings dropped" "$T/work/proj/sub"$'\t'"third" "$(<$A/codex/bindings)"
+[[ ! -e $A/codex/default-name ]] && ok "codex remove: its default dropped" || bad "codex remove: its default dropped" "no default" "$(<$A/codex/default-name)"
+[[ -d $CW && -d $C3 ]] && ok "codex remove: other profiles untouched" || bad "codex remove: other profiles untouched" "kept" "gone"
+eq "codex rm matches remove" "Removed Codex profile 'third': signed out and moved its folder to the Trash." "$(run 'cca codex rm third')"
+for c in 'cca codex remove' 'cca codex remove nope' 'cca codex remove work extra'; do
+  out=$(run "$c"); rc=$?
+  eq "codex remove: '$c' exits 1" 1 $rc
+done
+
+# help, unknown commands and completion
+has "help lists cca codex" "cca codex ..." "$(run 'cca help')"
+out=$(run 'cca codex help')
+has "codex help: lists the commands" "cca codex wrapper on|off|status" "$out"
+has "codex help: states the order" "Order: CODEX_HOME already set > cca codex use > folder binding > Codex default > ~/.codex." "$out"
+out=$(run 'cca codex nosuch'); rc=$?
+eq "codex: an unknown command exits 1" 1 $rc
+has "codex: an unknown command says so" "unknown codex command 'nosuch'" "$out"
+COMP='compadd() { if [[ $1 == -a ]]; then print -r -- ${(P)2}; else [[ $1 == -- ]] && shift; print -r -- "$@"; fi }
+_files() { print -r -- FILES "$@" }'
+has "completion: cca offers codex" " codex " "$(run "$COMP"$'\n''words=(cca ""); CURRENT=2; _cca_complete')"
+eq "completion: cca codex offers its commands" "list add login status use bind unbind default run logout remove wrapper help" "$(run "$COMP"$'\n''words=(cca codex ""); CURRENT=3; _cca_complete')"
+eq "completion: cca codex use offers Codex profiles" work "$(run "$COMP"$'\n''words=(cca codex use ""); CURRENT=4; _cca_complete')"
+eq "completion: cca codex wrapper offers its actions" "on off status" "$(run "$COMP"$'\n''words=(cca codex wrapper ""); CURRENT=4; _cca_complete')"
+eq "completion: cca codex bind offers folders after the name" "FILES -/" "$(run "$COMP"$'\n''words=(cca codex bind work ""); CURRENT=5; _cca_complete')"
+eq "completion: cca use still offers Claude accounts" "work personal" "$(run "$COMP"$'\n''words=(cca use ""); CURRENT=3; _cca_complete')"
+
+# After every codex command: Claude's side and the user's own ~/.codex are as before (A7, A13)
+eq "codex: Claude data unchanged by every codex command" "$CT0" "$(cx_claude)"
+eq "codex: cca list --json still matches the v0.2.1 line" "$GOLD" "$(run 'cca list --json')"
+eq "codex: ~/.codex untouched" "$OWN0" "$(ls -lTR $H/.codex)"
+eq "codex: codex/ holds only its own files at the end" "bindings homes" "$(ls -A $A/codex | tr '\n' ' ' | sed 's/ $//')"
+# Backups leave Codex profiles out, so no login file is ever copied (decision D4).
+out=$(run 'export CCA_MAIN_APP_DATA="$HOME/Library/Application Support/Claude" CCA_LAUNCH_AGENTS=$HOME/Library/LaunchAgents; ps() { :; }; cca backup'); yes "codex: cca backup still exits 0" $?
+[[ -z $(find $A/backups -name auth.json -o -name codex 2>/dev/null) ]] && ! grep -rqs -- $CAN $A/backups \
+  && ok "codex: cca backup leaves Codex profiles out" || bad "codex: cca backup leaves Codex profiles out" "no codex/ in the snapshot" "$(find $A/backups -name auth.json -o -name codex 2>&1)"
+H=$H0 A=$A0
+# CX stays set: the exit trap removes that folder.
+unset H0 A0 CC CL CW CP C3 NOCX SCRUB GONE GOLD CT0 OWN0 CAN COMP N32 DEEP U J sp t0
 
 # A test that reached a safety stub forgot its own stub; say so.
 for f in open launchctl-path front quit setopener send-safe; do

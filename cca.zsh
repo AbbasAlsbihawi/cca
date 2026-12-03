@@ -64,9 +64,10 @@ _cca_profiles() {
 }
 
 # Prints "name<TAB>folder" for the closest bound folder at or above $1.
+# $2 is the bindings file (default: Claude's; `cca codex` passes its own).
 _cca_bound() {
   emulate -L zsh
-  local dir=${1:A} f=$CCA_HOME/bindings p n best bestp
+  local dir=${1:A} f=${2:-$CCA_HOME/bindings} p n best bestp
   [[ -r $f ]] || return 1
   while IFS=$'\t' read -r p n; do
     [[ -n $p && ( $dir == "$p" || $dir == "$p"/* ) ]] || continue
@@ -194,10 +195,11 @@ _cca_use() {
   esac
 }
 
-# Removes the binding on exactly folder $1. Returns 1 if there was none.
+# Removes the binding on exactly folder $1 (in bindings file $2, default
+# Claude's). Returns 1 if there was none.
 _cca_drop_binding() {
   emulate -L zsh
-  local f=$CCA_HOME/bindings line found=0
+  local f=${2:-$CCA_HOME/bindings} line found=0
   local -a keep
   [[ -r $f ]] || return 1
   for line in "${(@f)$(<$f)}"; do
@@ -614,10 +616,11 @@ _cca_trash() {
   fi
 }
 
-# Drops every folder binding that points to account $1.
+# Drops every folder binding that points to account $1 (in bindings file $2,
+# default Claude's).
 _cca_drop_account_bindings() {
   emulate -L zsh
-  local f=$CCA_HOME/bindings line
+  local f=${2:-$CCA_HOME/bindings} line
   local -a keep
   [[ -r $f ]] || return 0
   for line in "${(@f)$(<$f)}"; do
@@ -1518,6 +1521,599 @@ _cca_router() {
   esac
 }
 
+# --- Codex CLI profiles (beta) --------------------------------------------------
+# `cca codex …` keeps several OpenAI Codex CLI accounts apart the way Codex
+# supports it: one CODEX_HOME folder per profile, in
+# ~/.claude-accounts/codex/homes/<name>. Codex signs in, stores the login and
+# signs out on its own (codex login, login status, logout). CCA never opens
+# auth.json, the Keychain or ~/.codex.
+# Which profile the `codex` wrapper uses, first match wins:
+#   1. CODEX_HOME already exported (left as it is)
+#   2. `cca codex use <name>` in this terminal
+#   3. a folder bound with `cca codex bind <name>` (that folder or a parent)
+#   4. the Codex default (`cca codex default <name>`)
+#   5. none: Codex runs with its own ~/.codex
+# The wrapper exists only after `cca codex wrapper on`, so a `codex` of your own
+# stays untouched.
+
+# Variables that would bypass or move a profile's own login and state. They are
+# removed for every codex that cca starts.
+typeset -ga _CCA_CODEX_SCRUB=(CODEX_SQLITE_HOME CODEX_API_KEY CODEX_ACCESS_TOKEN
+  OPENAI_FEDERATION_RULE_ID OPENAI_IDENTITY_TOKEN_FILE OPENAI_WORKLOAD_IDENTITY_CONTEXT)
+
+_cca_codex_valid() { _cca_valid "$1" && (( ${#1} <= 32 )) }
+
+# Prints profile $1's CODEX_HOME with symlinks resolved: Codex keys a Keychain
+# login to the real path.
+_cca_codex_home() { print -r -- ${CCA_HOME:A}/codex/homes/$1 }
+
+_cca_codex_exists() { _cca_codex_valid "$1" && [[ -d $(_cca_codex_home $1) ]] }
+
+_cca_codex_names() {
+  emulate -L zsh
+  local d
+  for d in $CCA_HOME/codex/homes/*(N/); do print -r -- ${d:t}; done
+}
+
+# Prints the Codex default profile; returns 1 when there is none.
+_cca_codex_default() {
+  local n
+  [[ -r $CCA_HOME/codex/default-name ]] && n=$(<$CCA_HOME/codex/default-name)
+  [[ -n $n ]] && print -r -- $n
+}
+
+# Prints the codex program: $CCA_CODEX_BIN, else `codex` on PATH (never a shell
+# function, so the wrapper cannot call itself). Returns 1 when there is none.
+_cca_codex_bin() {
+  emulate -L zsh
+  local b
+  if [[ -n $CCA_CODEX_BIN ]]; then
+    [[ -x $CCA_CODEX_BIN && ! -d $CCA_CODEX_BIN ]] || return 1
+    print -r -- $CCA_CODEX_BIN
+    return 0
+  fi
+  b=$(whence -p codex) || return 1
+  print -r -- $b
+}
+
+_cca_codex_nobin() {
+  _cca_err "codex not found. Install the Codex CLI, or set CCA_CODEX_BIN to its path."
+  return 127
+}
+
+_cca_codex_hint() {
+  local -a names=(${(f)"$(_cca_codex_names)"})
+  if (( $#names )); then _cca_err "Codex profiles: ${(j:, :)names}"; else _cca_err "no Codex profiles yet. Create one: cca codex add <name>"; fi
+}
+
+# Runs codex with profile $1 ('' = none: CODEX_HOME unset) and without the
+# variables in _CCA_CODEX_SCRUB. Nothing is exported into this shell.
+_cca_codex_exec() {
+  emulate -L zsh
+  local name=$1 bin v
+  local -a drop
+  shift
+  bin=$(_cca_codex_bin) || { _cca_codex_nobin; return 127 }
+  for v in $_CCA_CODEX_SCRUB; do drop+=(-u $v); done
+  if [[ -n $name ]]; then
+    env $drop CODEX_HOME=$(_cca_codex_home $name) $bin "$@"
+  else
+    env $drop -u CODEX_HOME $bin "$@"
+  fi
+}
+
+# Prints "name<TAB>reason" for the profile `codex` uses here. The name is empty
+# for none (Codex's own ~/.codex) and "-env-" when CODEX_HOME is already
+# exported ("-env-" is not a valid profile name, so it cannot clash).
+_cca_codex_resolve() {
+  emulate -L zsh
+  local hit n
+  if [[ -n $CODEX_HOME && ${(t)CODEX_HOME} == *export* ]]; then
+    print -r -- "-env-"$'\t'"CODEX_HOME from the environment"
+  elif [[ -n $CCA_CODEX_ACCOUNT ]]; then
+    print -r -- "$CCA_CODEX_ACCOUNT"$'\t'"set in this terminal"
+  elif hit=$(_cca_bound $PWD $CCA_HOME/codex/bindings); then
+    print -r -- "${hit%%$'\t'*}"$'\t'"folder ${hit#*$'\t'}"
+  elif n=$(_cca_codex_default); then
+    print -r -- "$n"$'\t'"default"
+  else
+    print -r -- $'\t'"Codex's own ~/.codex"
+  fi
+}
+
+# Prints the credential store CCA wrote into profile $1's config.toml.
+_cca_codex_store() {
+  emulate -L zsh
+  local f=$(_cca_codex_home $1)/config.toml line
+  if [[ -r $f ]]; then
+    for line in "${(@f)$(<$f)}"; do
+      [[ $line =~ '^[[:space:]]*cli_auth_credentials_store[[:space:]]*=[[:space:]]*"(file|keyring|auto|ephemeral)"' ]] \
+        && { print -r -- $match[1]; return 0 }
+    done
+  fi
+  print -r -- unknown
+}
+
+# Prints true, false or null (codex not found) for profile $1, from the exit
+# code of `codex login status` (0 = signed in; WP0). A missing home folder also
+# makes Codex exit 1, so it is checked first and counts as signed out.
+_cca_codex_logged() {
+  emulate -L zsh
+  [[ -d $(_cca_codex_home $1) ]] || { print -r -- false; return 0 }
+  _cca_codex_bin >/dev/null || { print -r -- null; return 0 }
+  if _cca_codex_exec $1 login status </dev/null >/dev/null 2>&1; then print -r -- true; else print -r -- false; fi
+}
+
+# Prints the folders bound to profile $1, one per line.
+_cca_codex_folders() {
+  emulate -L zsh
+  local f=$CCA_HOME/codex/bindings p n
+  [[ -r $f ]] || return 0
+  while IFS=$'\t' read -r p n || [[ -n $p ]]; do
+    [[ -n $p && $n == "$1" ]] && print -r -- $p
+  done < $f
+}
+
+# Prints profile $1's signed-in account as "a***@example.com (plan)", asked
+# from Codex's own app-server (account/read without a token refresh). Prints
+# nothing when it cannot tell within 10 seconds. The full address is never
+# printed. Call it in a subshell, $(...): the coprocess closes with it.
+_cca_codex_identity() {
+  emulate -L zsh
+  local bin v line email plan
+  local -a drop
+  integer pid end=$(( SECONDS + 10 ))
+  bin=$(_cca_codex_bin) || return 1
+  for v in $_CCA_CODEX_SCRUB; do drop+=(-u $v); done
+  coproc env $drop CODEX_HOME=$(_cca_codex_home $1) $bin app-server 2>/dev/null
+  pid=$!
+  # stderr is dropped for the whole exchange: when the app-server stops early,
+  # zsh would print "no coprocess" for every later write and read.
+  {
+    print -rp -- '{"method":"initialize","id":0,"params":{"clientInfo":{"name":"cca","title":"CCA","version":"'$CCA_VERSION'"}}}'
+    while (( SECONDS < end )) && read -t $(( end - SECONDS )) -rp line; do
+      [[ $line =~ '"id"[[:space:]]*:[[:space:]]*0[^0-9]' ]] && break
+    done
+    print -rp -- '{"method":"initialized","params":{}}'
+    print -rp -- '{"method":"account/read","id":1,"params":{"refreshToken":false}}'
+    while (( SECONDS < end )) && read -t $(( end - SECONDS )) -rp line; do
+      [[ $line =~ '"id"[[:space:]]*:[[:space:]]*1[^0-9]' ]] || continue
+      [[ $line =~ '"email"[[:space:]]*:[[:space:]]*"([^"]*)"' ]] && email=$match[1]
+      [[ $line =~ '"planType"[[:space:]]*:[[:space:]]*"([^"]*)"' ]] && plan=$match[1]
+      [[ -z $email && $line =~ '"type"[[:space:]]*:[[:space:]]*"apiKey"' ]] && email=apikey
+      break
+    done
+  } 2>/dev/null
+  kill $pid 2>/dev/null
+  if [[ $email == apikey ]]; then
+    print -r -- "an API key"
+  elif [[ $email == ?*@?* ]]; then
+    print -r -- "${email[1]}***@${email#*@}${plan:+ ($plan)}"
+  fi
+  return 0
+}
+
+# Takes the sign-in lock: one `cca codex login` at a time, because every
+# browser sign-in uses the same callback port. A lock whose shell is gone, or
+# that this shell left behind, is taken over.
+_cca_codex_lock() {
+  emulate -L zsh
+  local lock=$CCA_HOME/codex/.login.lock pid
+  ( setopt noclobber; print -r -- $$ > $lock ) 2>/dev/null && return 0
+  [[ -r $lock ]] && pid=$(<$lock)
+  if [[ $pid == <-> && $pid != $$ ]] && kill -0 $pid 2>/dev/null; then
+    _cca_err "another 'cca codex login' is running (shell PID $pid). Finish it first."
+    return 1
+  fi
+  print -r -- $$ > $lock
+}
+
+_cca_codex_add() {
+  emulate -L zsh
+  local name=$1 store=keyring home sock
+  if ! _cca_codex_valid "$name" || (( $# > 3 )); then
+    _cca_err "usage: cca codex add <name> [--store keyring|file|auto]  (name: a-z, 0-9, - and _, at most 32)"
+    return 1
+  fi
+  shift
+  case "$1:$2" in
+    :) ;;
+    --store:keyring|--store:file|--store:auto) store=$2 ;;
+    *) _cca_err "usage: cca codex add <name> [--store keyring|file|auto]"; return 1 ;;
+  esac
+  if _cca_codex_exists $name; then
+    _cca_err "Codex profile '$name' already exists. To sign in again: cca codex login $name"
+    return 1
+  fi
+  home=$(_cca_codex_home $name)
+  sock=$home/ipc/ipc.sock
+  # Count bytes, not characters: the macOS socket path limit is 104 bytes.
+  setopt nomultibyte
+  if (( ${#sock} > 100 )); then
+    _cca_err "the folder for '$name' is too deep for Codex ($home): its socket path would pass the macOS limit. Use a shorter name."
+    return 1
+  fi
+  setopt multibyte
+  mkdir -p $home && chmod 700 $CCA_HOME $CCA_HOME/codex $CCA_HOME/codex/homes $home || return 1
+  ( umask 077; print -r -- "cli_auth_credentials_store = \"$store\"" > $home/config.toml ) || return 1
+  print -r -- "Created Codex profile '$name' (login stored in: $store)."
+  print -r -- "Sign in: cca codex login $name"
+}
+
+_cca_codex_login() {
+  emulate -L zsh
+  local name=$1 id
+  integer rc
+  local -a extra
+  if ! _cca_codex_exists "$name"; then
+    _cca_err "usage: cca codex login <name> [--device-auth]"
+    _cca_codex_hint
+    return 1
+  fi
+  shift
+  case $1 in
+    '') (( $# <= 1 )) || { _cca_err "usage: cca codex login <name> [--device-auth]"; return 1 } ;;
+    --device-auth) (( $# == 1 )) && extra=(--device-auth) || { _cca_err "usage: cca codex login <name> [--device-auth]"; return 1 } ;;
+    *) _cca_err "usage: cca codex login <name> [--device-auth]"; return 1 ;;
+  esac
+  if [[ -n $CODEX_SANDBOX ]]; then
+    _cca_err "this terminal runs inside a Codex sandbox. Sign in from a normal terminal."
+    return 1
+  fi
+  _cca_codex_bin >/dev/null || { _cca_codex_nobin; return 127 }
+  _cca_codex_lock || return 1
+  {
+    print -r -- "Signing in Codex profile '$name'. The browser tab Codex opens uses the account that browser is signed in to."
+    print -r -- "For a second account: cca codex login $name --device-auth, in a private browser window."
+    _cca_codex_exec $name login $extra
+    rc=$?
+  } always {
+    rm -f $CCA_HOME/codex/.login.lock
+  }
+  (( rc == 0 )) || return $rc
+  id=$(_cca_codex_identity $name)
+  print -r -- "Codex profile '$name' is signed in as: ${id:-an account Codex did not name}"
+  print -r -- "If that is the wrong account: cca codex logout $name, then sign in again."
+}
+
+_cca_codex_list() {
+  emulate -L zsh
+  local name def here mark state found=true wrap=false profs sep
+  local -a names folders
+  def=$(_cca_codex_default)
+  names=(${(f)"$(_cca_codex_names)"})
+  [[ -e $CCA_HOME/codex/wrapper ]] && wrap=true
+  _cca_codex_bin >/dev/null || found=false
+  if [[ $1 == --json && $# == 1 ]]; then
+    for name in $names; do
+      folders=(${(f)"$(_cca_codex_folders $name)"})
+      profs+="$sep{\"name\":$(_cca_jstr $name),\"home\":$(_cca_jstr "$(_cca_codex_home $name)"),\"store\":$(_cca_jstr "$(_cca_codex_store $name)")"
+      profs+=",\"loggedIn\":$(_cca_codex_logged $name),\"isDefault\":$([[ $name == "$def" ]] && print true || print false),\"folders\":$(_cca_jarr $folders)}"
+      sep=,
+    done
+    print -r -- "{\"version\":1,\"root\":$(_cca_jstr "${CCA_HOME:A}/codex"),\"codexFound\":$found,\"default\":$(_cca_jstr $def),\"wrapper\":$wrap,\"profiles\":[$profs]}"
+    return 0
+  fi
+  (( $# )) && { _cca_err "usage: cca codex list [--json]"; return 1 }
+  if (( ! $#names )); then
+    print -r -- "No Codex profiles yet. Create one: cca codex add <name>"
+    return 0
+  fi
+  here=$(_cca_codex_resolve)
+  here=${here%%$'\t'*}
+  for name in $names; do
+    case $(_cca_codex_logged $name) in
+      true)  state='signed in' ;;
+      false) state='signed out' ;;
+      *)     state='login unknown (codex not found)' ;;
+    esac
+    mark=' '
+    [[ $name == "$here" ]] && mark='*'
+    folders=(${(f)"$(_cca_codex_folders $name)"})
+    printf '%s %-14s %-8s %s%s\n' $mark $name "$(_cca_codex_store $name)" $state "${${(j:, :)folders}:+  ${(j:, :)folders}}"
+  done
+  print -r -- "Default: ${def:-none (Codex's own ~/.codex)}. Wrapper: ${${wrap/true/on}/false/off}."
+}
+
+_cca_codex_status() {
+  emulate -L zsh
+  local arg name why r home store logged=null id found=true missing=false v
+  integer json=0
+  local -a roots envs
+  for arg in "$@"; do
+    if [[ $arg == --json ]]; then json=1
+    elif [[ -z $name ]]; then name=$arg
+    else _cca_err "usage: cca codex status [<name>] [--json]"; return 1
+    fi
+  done
+  if [[ -n $name ]]; then
+    _cca_codex_exists "$name" || { _cca_err "no Codex profile '$name'. See: cca codex list"; return 1 }
+    why="named in the command"
+  else
+    r=$(_cca_codex_resolve)
+    name=${r%%$'\t'*} why=${r#*$'\t'}
+  fi
+  _cca_codex_bin >/dev/null || found=false
+  for v in $HOME/.agents/skills /etc/codex; do [[ -e $v ]] && roots+=$v; done
+  for v in ${(k)parameters[(I)OPENAI_*]}; do
+    [[ ${parameters[$v]} == *export* ]] && (( ! ${_CCA_CODEX_SCRUB[(Ie)$v]} )) && envs+=$v
+  done
+  envs=(${(o)envs})
+  # Only CCA's own profiles are checked. ~/.codex and a CODEX_HOME set by hand
+  # are left alone: even `codex login status` writes into the folder it checks.
+  if [[ -n $name && $name != -env- ]]; then
+    home=$(_cca_codex_home $name)
+    if _cca_codex_exists "$name"; then
+      store=$(_cca_codex_store $name)
+      logged=$(_cca_codex_logged $name)
+      [[ $logged == true ]] && id=$(_cca_codex_identity $name)
+    else
+      # `cca codex use`, a binding or the default names a profile whose folder
+      # is gone (or a name that cannot be a profile). That is not "signed out",
+      # and codex is not started for it.
+      missing=true
+    fi
+  elif [[ $name == -env- ]]; then
+    home=$CODEX_HOME
+  fi
+  if (( json )); then
+    print -r -- "{\"version\":1,\"name\":$(_cca_jstr ${name:#-env-}),\"reason\":$(_cca_jstr $why),\"home\":$(_cca_jstr $home),\"homeMissing\":$missing,\"store\":$(_cca_jstr $store),\"loggedIn\":$logged,\"account\":$(_cca_jstr $id),\"codexFound\":$found,\"sharedRoots\":$(_cca_jarr $roots),\"env\":$(_cca_jarr $envs)}"
+    return 0
+  fi
+  if [[ $name == -env- ]]; then
+    print -r -- "Codex profile: none of CCA's. CODEX_HOME is set in this terminal: $home (CCA leaves it alone)"
+  elif [[ -z $name ]]; then
+    print -r -- "Codex profile: none. Codex uses its own ~/.codex (CCA does not look at it)."
+  else
+    print -r -- "Codex profile: $name  ($why)"
+    print -r -- "  Folder:  $home"
+    if [[ $missing == true ]]; then
+      print -r -- "  Its folder is missing, so codex cannot run with it. Make it again: cca codex add $name"
+    else
+      print -r -- "  Login stored in: $store"
+      case $logged in
+        true)  print -r -- "  Signed in as: ${id:-an account Codex did not name}" ;;
+        false) print -r -- "  Signed out. Sign in: cca codex login $name" ;;
+        *)     print -r -- "  Sign-in state unknown: codex not found" ;;
+      esac
+    fi
+  fi
+  [[ $found == false ]] && print -r -- "codex not found. Install the Codex CLI, or set CCA_CODEX_BIN to its path."
+  (( $#roots )) && print -r -- "Shared by every Codex profile: ${(j:, :)roots}"
+  (( $#envs )) && print -r -- "Set in this terminal and passed to Codex: ${(j:, :)envs}. Codex may use a key instead of the profile's sign-in."
+  return 0
+}
+
+_cca_codex_use() {
+  emulate -L zsh
+  case $1 in
+    '')
+      if [[ -n $CCA_CODEX_ACCOUNT ]]; then
+        print -r -- "This terminal uses Codex profile: $CCA_CODEX_ACCOUNT  (cca codex use --clear to stop)"
+      else
+        print -r -- "This terminal follows Codex folder bindings and the Codex default. Set one with: cca codex use <name>"
+      fi ;;
+    --clear|-|off)
+      unset CCA_CODEX_ACCOUNT
+      print -r -- "This terminal follows Codex folder bindings and the Codex default again." ;;
+    *)
+      _cca_codex_exists "$1" || { _cca_err "no Codex profile '$1'. See: cca codex list"; return 1 }
+      typeset -g CCA_CODEX_ACCOUNT=$1
+      print -r -- "This terminal now uses Codex profile: $1" ;;
+  esac
+}
+
+_cca_codex_bind() {
+  emulate -L zsh
+  local name=$1 dir=${2:-$PWD} f=$CCA_HOME/codex/bindings
+  [[ -n $name ]] || { _cca_err "usage: cca codex bind <name> [folder]"; return 1 }
+  _cca_codex_exists "$name" || { _cca_err "no Codex profile '$name'. See: cca codex list"; return 1 }
+  [[ -d $dir ]] || { _cca_err "not a folder: $dir"; return 1 }
+  dir=${dir:A}
+  _cca_drop_binding $dir $f
+  print -r -- "$dir"$'\t'"$name" >> $f
+  print -r -- "$dir and its subfolders now use Codex profile: $name"
+}
+
+_cca_codex_unbind() {
+  emulate -L zsh
+  local dir=${${1:-$PWD}:A} f=$CCA_HOME/codex/bindings hit
+  if _cca_drop_binding $dir $f; then
+    print -r -- "Removed the Codex binding on $dir"
+  elif hit=$(_cca_bound $dir $f); then
+    _cca_err "$dir has no Codex binding of its own; it follows ${hit#*$'\t'} (${hit%%$'\t'*})"
+    return 1
+  else
+    _cca_err "no Codex binding on $dir"
+    return 1
+  fi
+}
+
+_cca_codex_default_cmd() {
+  emulate -L zsh
+  local n
+  case $1 in
+    '')
+      if n=$(_cca_codex_default); then print -r -- "Codex default profile: $n"
+      else print -r -- "No Codex default: outside bound folders, codex uses its own ~/.codex."; fi ;;
+    --clear)
+      rm -f $CCA_HOME/codex/default-name
+      print -r -- "No Codex default now: outside bound folders, codex uses its own ~/.codex." ;;
+    *)
+      _cca_codex_exists "$1" || { _cca_err "no Codex profile '$1'. See: cca codex list"; return 1 }
+      print -r -- $1 > $CCA_HOME/codex/default-name
+      print -r -- "Codex default profile: $1" ;;
+  esac
+}
+
+# Runs codex with the profile used here: the `codex` wrapper, and
+# `cca codex run` without a name.
+_cca_codex_wrap() {
+  emulate -L zsh
+  local r=$(_cca_codex_resolve) bin
+  local name=${r%%$'\t'*} why=${r#*$'\t'}
+  if [[ $name == -env- ]]; then
+    [[ -t 2 && -z $CCA_QUIET ]] && print -ru2 -- $'\e[2m'"codex: using CODEX_HOME from the environment"$'\e[0m'
+    bin=$(_cca_codex_bin) || { _cca_codex_nobin; return 127 }
+    $bin "$@"
+    return
+  fi
+  # A Codex tool shell sets CODEX_THREAD_ID (WP0). Without CODEX_HOME passed on,
+  # the parent session's profile cannot be known.
+  [[ -n $CODEX_THREAD_ID ]] && _cca_err "warning: this runs inside a Codex session that did not pass CODEX_HOME on, so its profile is unknown; using ${name:-none} ($why)."
+  if [[ -n $name ]] && ! _cca_codex_exists "$name"; then
+    _cca_err "Codex profile '$name' ($why) does not exist. See: cca codex list"
+    return 1
+  fi
+  [[ -t 2 && -z $CCA_QUIET ]] && print -ru2 -- $'\e[2m'"codex profile: ${name:-none} ($why)"$'\e[0m'
+  _cca_codex_exec "$name" "$@"
+}
+
+_cca_codex_run() {
+  emulate -L zsh
+  local name
+  if [[ -z $1 || $1 == -- ]]; then
+    (( $# )) && shift
+    _cca_codex_wrap "$@"
+    return
+  fi
+  name=$1
+  shift
+  [[ $1 == -- ]] && shift
+  _cca_codex_exists "$name" || { _cca_err "no Codex profile '$name'. See: cca codex list"; return 1 }
+  _cca_codex_exec $name "$@"
+}
+
+_cca_codex_logout() {
+  emulate -L zsh
+  local name=$1
+  if ! _cca_codex_exists "$name" || (( $# != 1 )); then
+    _cca_err "usage: cca codex logout <name>"
+    _cca_codex_hint
+    return 1
+  fi
+  if [[ -n $CODEX_SANDBOX ]]; then
+    _cca_err "this terminal runs inside a Codex sandbox. Sign out from a normal terminal."
+    return 1
+  fi
+  _cca_codex_exec $name logout
+}
+
+# Removes a profile: signs it out with Codex (which deletes its auth.json or
+# Keychain item), moves its folder to the Trash and drops its bindings and default.
+_cca_codex_remove() {
+  emulate -L zsh
+  local name=$1 home
+  local -a pids
+  if ! _cca_codex_exists "$name" || (( $# != 1 )); then
+    _cca_err "usage: cca codex remove <name>"
+    _cca_codex_hint
+    return 1
+  fi
+  if [[ -n $CODEX_SANDBOX ]]; then
+    _cca_err "this terminal runs inside a Codex sandbox. Remove the profile from a normal terminal."
+    return 1
+  fi
+  if ! _cca_codex_bin >/dev/null; then
+    _cca_err "codex not found, so '$name' cannot be signed out first. Install the Codex CLI (or set CCA_CODEX_BIN), then try again."
+    return 127
+  fi
+  home=$(_cca_codex_home $name)
+  (( $+commands[lsof] )) && pids=(${(f)"$(lsof -t +D $home 2>/dev/null)"})
+  if (( $#pids )); then
+    _cca_err "Codex is using profile '$name' (PID ${(j:, :)pids}). Quit it first."
+    return 1
+  fi
+  _cca_codex_exec $name logout </dev/null >/dev/null 2>&1
+  if _cca_codex_exec $name login status </dev/null >/dev/null 2>&1; then
+    _cca_err "could not sign out '$name', so it was not removed. Try: cca codex logout $name"
+    return 1
+  fi
+  _cca_trash $home || { _cca_err "could not move $home to the Trash"; return 1 }
+  _cca_drop_account_bindings $name $CCA_HOME/codex/bindings
+  [[ $(_cca_codex_default) == "$name" ]] && rm -f $CCA_HOME/codex/default-name
+  [[ $CCA_CODEX_ACCOUNT == "$name" ]] && unset CCA_CODEX_ACCOUNT
+  print -r -- "Removed Codex profile '$name': signed out and moved its folder to the Trash."
+}
+
+# Defines the `codex` wrapper in this shell.
+_cca_codex_wrapper_define() {
+  codex() {
+    (( $+functions[_cca_codex_wrap] )) || source ${CCA_HOME:-$HOME/.claude-accounts}/cca.zsh
+    _cca_codex_wrap "$@"
+  }
+  typeset -g _CCA_CODEX_WRAPPED=1
+}
+
+_cca_codex_wrapper() {
+  emulate -L zsh
+  local f=$CCA_HOME/codex/wrapper
+  case $1 in
+    on)
+      (( $+aliases[codex] )) && _cca_err "warning: 'codex' is an alias in this shell. The alias wins over the wrapper until you remove it."
+      (( $+functions[codex] )) && [[ -z $_CCA_CODEX_WRAPPED ]] && _cca_err "warning: 'codex' was a shell function of yours. The wrapper replaces it in shells that load cca."
+      mkdir -p $CCA_HOME/codex && chmod 700 $CCA_HOME $CCA_HOME/codex && : > $f || return 1
+      _cca_codex_wrapper_define
+      print -r -- "The codex wrapper is on: 'codex' now uses the Codex profile that applies (cca codex use > folder > default), here and in new terminals." ;;
+    off)
+      rm -f $f
+      if [[ -n $_CCA_CODEX_WRAPPED ]]; then
+        unfunction codex 2>/dev/null
+        unset _CCA_CODEX_WRAPPED
+      fi
+      print -r -- "The codex wrapper is off: 'codex' runs as installed. Terminals that are already open keep the wrapper until they restart." ;;
+    status|'')
+      if [[ -e $f ]]; then print -r -- "The codex wrapper is on."; else print -r -- "The codex wrapper is off (cca codex wrapper on to use it)."; fi ;;
+    *)
+      _cca_err "usage: cca codex wrapper on|off|status"
+      return 1 ;;
+  esac
+}
+
+_cca_codex_help() {
+  print -r -- "cca codex — keep several OpenAI Codex CLI accounts apart (beta)
+
+  cca codex [list] [--json]           Codex profiles with sign-in state, default and folders
+  cca codex add <name> [--store keyring|file|auto]
+                                      create a profile (its own CODEX_HOME folder); does not sign in
+  cca codex login <name> [--device-auth]
+                                      sign a profile in with Codex's own login
+  cca codex status [<name>] [--json]  the profile used here, its account (masked) and shared folders
+  cca codex use <name>                use a profile in this terminal   (--clear to stop)
+  cca codex bind <name> [folder]      use a profile in a folder and its subfolders
+  cca codex unbind [folder]           remove a Codex folder binding
+  cca codex default [<name>|--clear]  the profile used everywhere else   (--clear: Codex's own ~/.codex)
+  cca codex run [<name>] [-- args]    run codex once with a profile (no name: the one used here)
+  cca codex logout <name>             sign a profile out
+  cca codex remove <name>             sign a profile out and move its folder to the Trash
+  cca codex wrapper on|off|status     make plain 'codex' use the profile that applies (off by default)
+
+Order: CODEX_HOME already set > cca codex use > folder binding > Codex default > ~/.codex.
+CCA never opens Codex's login files, the Keychain or ~/.codex. The ChatGPT desktop app is not covered."
+}
+
+_cca_codex() {
+  emulate -L zsh
+  local sub=${1:-list}
+  (( $# )) && shift
+  case $sub in
+    list|ls)        _cca_codex_list "$@" ;;
+    add)            _cca_codex_add "$@" ;;
+    login)          _cca_codex_login "$@" ;;
+    status)         _cca_codex_status "$@" ;;
+    use)            _cca_codex_use "$@" ;;
+    bind)           _cca_codex_bind "$@" ;;
+    unbind)         _cca_codex_unbind "$@" ;;
+    default)        _cca_codex_default_cmd "$@" ;;
+    run)            _cca_codex_run "$@" ;;
+    logout)         _cca_codex_logout "$@" ;;
+    remove|rm)      _cca_codex_remove "$@" ;;
+    wrapper)        _cca_codex_wrapper "$@" ;;
+    help|-h|--help) _cca_codex_help ;;
+    *)              _cca_err "unknown codex command '$sub'"; _cca_codex_help >&2; return 1 ;;
+  esac
+}
+
 _cca_status() {
   emulate -L zsh
   local r=$(_cca_resolve) line name
@@ -1581,6 +2177,7 @@ _cca_help() {
   cca autobackup on|off|status   a daily backup at 13:00
   cca update                 quit and reopen every open Claude app copy, so each runs the installed version
   cca autoupdate on|off|status   do that by itself after the Claude app updates
+  cca codex ...              keep several OpenAI Codex CLI accounts apart (beta): cca codex help
   cca version                show the installed CCA version (also: cca --version)
 
 Order: cca use > folder binding > default account (~/.claude).
@@ -1629,6 +2226,7 @@ cca() {
     autobackup)     _cca_autobackup "$@" ;;
     update)         _cca_update "$@" ;;
     autoupdate)     _cca_autoupdate "$@" ;;
+    codex)          _cca_codex "$@" ;;
     version|--version) _cca_version ;;
     help|-h|--help) _cca_help ;;
     *)              _cca_err "unknown command '$cmd'"; _cca_help; return 1 ;;
@@ -1653,10 +2251,31 @@ claude() {
   _cca_exec $name claude "$@"
 }
 
+# The `codex` wrapper exists only while ~/.claude-accounts/codex/wrapper does
+# (`cca codex wrapper on`, decision D6); after `wrapper off` a reload drops it.
+if [[ -e $CCA_HOME/codex/wrapper ]]; then
+  _cca_codex_wrapper_define
+elif [[ -n $_CCA_CODEX_WRAPPED ]]; then
+  unfunction codex 2>/dev/null
+  unset _CCA_CODEX_WRAPPED
+fi
+
 _cca_complete() {
-  local -a cmds=(status list add login use bind unbind run signin router app open chrome remove backup restore autobackup update autoupdate version help)
+  local -a cmds=(status list add login use bind unbind run signin router app open chrome remove backup restore autobackup update autoupdate codex version help)
+  local -a csub=(list add login status use bind unbind default run logout remove wrapper help)
   if (( CURRENT == 2 )); then
     compadd -a cmds
+  elif (( CURRENT == 3 )) && [[ $words[2] == codex ]]; then
+    compadd -a csub
+  elif (( CURRENT == 4 )) && [[ $words[2] == codex ]]; then
+    case $words[3] in
+      login|status|use|bind|default|run|logout|remove|rm) compadd -- ${(f)"$(_cca_codex_names)"} ;;
+      list|ls)  compadd -- --json ;;
+      wrapper)  compadd -- on off status ;;
+      unbind)   _files -/ ;;
+    esac
+  elif (( CURRENT == 5 )) && [[ $words[2] == codex && $words[3] == bind ]]; then
+    _files -/
   elif (( CURRENT == 3 )); then
     case $words[2] in
       login|use|bind|run|signin|app|open|chrome|remove|restore) compadd -- ${(f)"$(_cca_profiles)"} ;;
