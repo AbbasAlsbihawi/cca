@@ -6,7 +6,7 @@ Each entry is taken from the Git tags, the GitHub release notes and the merged p
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-03
+## [0.3.0] - 2026-12-04
 
 ### Added
 
