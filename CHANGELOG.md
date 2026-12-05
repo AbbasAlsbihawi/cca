@@ -6,6 +6,8 @@ Each entry is taken from the Git tags, the GitHub release notes and the merged p
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
 ### Added
 
 - Desktop app (macOS, and Windows as beta): a **Codex** section in the sidebar lists the `cca codex` profiles. Each profile's page shows its sign-in state and its account (masked), signs it in in a terminal, makes it the Codex default, binds folders, opens a terminal in which plain `codex` uses it, and removes it after a confirmation. **+** under the sidebar adds a Claude account or a Codex profile. The General page turns the `codex` wrapper on or off and says whether the Codex CLI was found.
@@ -186,7 +188,8 @@ First release.
 - Windows PowerShell port: `cca.ps1`, `install.ps1` and `uninstall.ps1` ([#1](https://github.com/AbbasAlsbihawi/cca/pull/1), by [AhmedAbasss](https://github.com/AhmedAbasss)).
 - Claude Accounts: one desktop app for macOS and Windows, with automatic updates ([#2](https://github.com/AbbasAlsbihawi/cca/pull/2)).
 
-[Unreleased]: https://github.com/AbbasAlsbihawi/cca/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/AbbasAlsbihawi/cca/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/AbbasAlsbihawi/cca/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/AbbasAlsbihawi/cca/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/AbbasAlsbihawi/cca/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/AbbasAlsbihawi/cca/compare/v0.1.12...v0.2.0
