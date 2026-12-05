@@ -6,11 +6,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { ccaHome, listAccounts, localBin, shimPath } = require('./cca');
+const codex = require('./codex');
 
-const INTERACTIVE_VERBS = new Set(['add', 'login', 'mcp']);
+const INTERACTIVE_VERBS = new Set(['add', 'login', 'mcp', 'codex']);
 const NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const POLL_MS = 2000;
 const POLL_FOR_MS = 120000;
+// Each Codex list read starts one codex per profile, so it is read less often.
+const CODEX_POLL_MS = 5000;
 
 function q(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
@@ -81,12 +84,36 @@ function watchForChange(onChanged, baseline) {
   tick();
 }
 
+// After `cca codex login`, watch the Codex list and call onChanged at its first change.
+function watchCodex(onChanged) {
+  let before = null;
+  const started = Date.now();
+  const tick = async () => {
+    const r = await codex.listProfiles();
+    if (r.state === 'ok') {
+      const now = JSON.stringify(r.data);
+      if (before === null) before = now;
+      else if (now !== before) { onChanged(); return; }
+    }
+    if (Date.now() - started < POLL_FOR_MS) setTimeout(tick, CODEX_POLL_MS);
+  };
+  tick();
+}
+
 async function runInteractive(args, onChanged) {
   if (!Array.isArray(args) || !args.length || !args.every((a) => typeof a === 'string' && !a.includes('\0'))) {
     return { ok: false, error: 'invalid arguments' };
   }
   if (args[0] === 'shell') return args.length === 2 ? openShell(args[1]) : { ok: false, error: 'usage: shell <name>' };
+  if (args[0] === 'codex-shell') return args.length === 2 ? openCodexShell(args[1]) : { ok: false, error: 'usage: codex-shell <name>' };
   if (!INTERACTIVE_VERBS.has(args[0])) return { ok: false, error: 'verb not allowed' };
+  // The only Codex command that needs a terminal: Codex's own sign-in opens a browser.
+  if (args[0] === 'codex') {
+    if (args.length !== 3 || args[1] !== 'login' || !codex.validName(args[2])) return { ok: false, error: 'usage: codex login <name>' };
+    const res = await openTerminal(args);
+    if (res.ok && typeof onChanged === 'function') watchCodex(onChanged);
+    return res;
+  }
   // `mcp <name>` starts Claude on that account at its /mcp list. A sign-in made in a
   // terminal returns to localhost, not claude://, so it works while other copies are open.
   if (args[0] === 'mcp') {
@@ -96,24 +123,31 @@ async function runInteractive(args, onChanged) {
 
   // Take the baseline list before the terminal can change anything.
   const baseline = await listAccounts();
-  let res;
-  if (process.platform === 'darwin') {
-    res = await openMacScript([
-      'source "$CCA_HOME/cca.zsh"',
-      'cca ' + args.map(q).join(' '),
-      "read -k1 '?Press any key to close…'",
-    ]);
-  } else if (process.platform === 'win32') {
-    // Spawned directly, with no cmd.exe/start hop, so an account name is never re-parsed by a shell.
-    res = await spawnDetached('powershell.exe', ['-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', shimPath(), ...args],
-      { ...process.env, CCA_HOME: ccaHome() }, true);
-  } else {
-    return { ok: false, error: `unsupported platform ${process.platform}` };
-  }
+  const res = await openTerminal(args);
   if (res.ok && typeof onChanged === 'function') {
     watchForChange(onChanged, baseline);
   }
   return res;
+}
+
+// Runs `cca <args>` in a new terminal window that stays open afterwards.
+function openTerminal(args) {
+  if (process.platform === 'darwin') {
+    // A codex found through the login shell (main/codex.js) is not on this script's PATH.
+    const bin = args[0] === 'codex' && process.env.CCA_CODEX_BIN ? [`export CCA_CODEX_BIN=${q(process.env.CCA_CODEX_BIN)}`] : [];
+    return openMacScript([
+      ...bin,
+      'source "$CCA_HOME/cca.zsh"',
+      'cca ' + args.map(q).join(' '),
+      "read -k1 '?Press any key to close…'",
+    ]);
+  }
+  if (process.platform === 'win32') {
+    // Spawned directly, with no cmd.exe/start hop, so an account name is never re-parsed by a shell.
+    return spawnDetached('powershell.exe', ['-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', shimPath(), ...args],
+      { ...process.env, CCA_HOME: ccaHome() }, true);
+  }
+  return Promise.resolve({ ok: false, error: `unsupported platform ${process.platform}` });
 }
 
 // The Windows shell's startup script. Only cca.ps1 reads CCA_ACCOUNT, and a profile
@@ -144,6 +178,31 @@ async function openShell(name) {
     const encoded = Buffer.from(windowsShellScript(name), 'utf16le').toString('base64');
     return spawnDetached('cmd', ['/c', 'start', 'powershell', '-NoExit', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
       { ...process.env, CCA_HOME: ccaHome(), CCA_ACCOUNT: name });
+  }
+  return { ok: false, error: `unsupported platform ${process.platform}` };
+}
+
+// "Open Terminal" for one Codex profile: plain `codex` in it uses the profile, with
+// the same environment `cca codex run` gives codex, so it works with the wrapper off.
+// The home comes from a list read now, never from the window.
+async function openCodexShell(name) {
+  if (!codex.validName(name)) return { ok: false, error: 'invalid profile name' };
+  const home = await codex.profileHome(name);
+  if (!home) return { ok: false, error: `no Codex profile '${name}'` };
+  const banner = `This terminal now uses Codex profile: ${name}`;
+  if (process.platform === 'darwin') {
+    return openMacScript([
+      'unset ' + codex.SCRUB.join(' '),
+      `export CODEX_HOME=${q(home)}`,
+      `print -r -- ${q(banner)}`,
+      'cd ~; exec /bin/zsh -il',
+    ]);
+  }
+  if (process.platform === 'win32') {
+    // The path travels in the environment only, so cmd /c start has nothing to re-parse.
+    const encoded = Buffer.from(`Write-Host '${banner}'`, 'utf16le').toString('base64');
+    return spawnDetached('cmd', ['/c', 'start', 'powershell', '-NoExit', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+      codex.profileEnv({ ...process.env, CCA_HOME: ccaHome() }, home));
   }
   return { ok: false, error: `unsupported platform ${process.platform}` };
 }

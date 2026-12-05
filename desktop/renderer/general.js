@@ -1,8 +1,30 @@
 // General page: settings for every account and for this app, in the style of System Settings.
-import { runLogged, showBanner, showActivity } from './output.js';
+import { runLogged, runCodex, showBanner, showActivity } from './output.js';
 import { el, button, row, group, toggle, value, gearSymbol, snapshotLabel, confirmNative } from './ui.js';
 
-// ctx: { data, info, refresh }
+// The Codex group: the `codex` wrapper and whether codex was found. With a cca that
+// has no `cca codex` (before 0.3.0), only a hint to update it.
+function codexGroup(codex, platform, recheck) {
+  const title = platform === 'win32' ? 'Codex (beta)' : 'Codex';
+  if (codex && codex.state === 'unsupported') {
+    return group(title, [row('Codex profiles', 'Update cca to 0.3.0 or later to manage Codex profiles here.')]);
+  }
+  if (!codex || codex.state !== 'ok') return null;
+  const d = codex.data;
+  const sw = toggle('Plain codex uses the right profile', d.wrapper === true, async (on) => {
+    const r = await runCodex(['wrapper', on ? 'on' : 'off']);
+    if (r.code !== 0) sw.checked = !on;
+  });
+  const found = d.codexFound !== false;
+  return group(title, [
+    row('Plain codex uses the right profile',
+      'New terminals: codex uses the terminal’s profile, then a bound folder, then the default. Open terminals keep their setting until they restart.', sw),
+    row('Codex CLI', found ? null : 'Not found. Install the Codex CLI, then check again.',
+      found ? value('Found') : button('Check Again', async () => recheck())),
+  ]);
+}
+
+// ctx: { data, info, refresh, codex, recheckCodex }
 export function renderGeneral(root, ctx) {
   root.replaceChildren();
   const page = el('div', 'page');
@@ -44,6 +66,9 @@ export function renderGeneral(root, ctx) {
       }, '', ctx.refresh)),
     ]));
   }
+
+  const codex = codexGroup(ctx.codex, ctx.platform, ctx.recheckCodex || (async () => {}));
+  if (codex) page.appendChild(codex);
 
   // The update text and bar are filled in by app.js, which hears the updater.
   const bar = el('progress', 'gen-update-bar');

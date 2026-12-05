@@ -1,7 +1,8 @@
 'use strict';
 // Every renderer -> main channel. The renderer only ever sees these results.
-const { app, dialog, ipcMain, systemPreferences } = require('electron');
+const { Menu, app, dialog, ipcMain, systemPreferences } = require('electron');
 const { runCca, listAccounts, bus } = require('./cca');
+const codex = require('./codex');
 const { runInteractive } = require('./interactive');
 const { checkNow, updatesEnabled } = require('./updater');
 
@@ -33,6 +34,26 @@ function registerIpc(win) {
   ipcMain.handle('cca:interactive', (_e, args) => {
     if (!isArgs(args)) return { ok: false, error: 'invalid arguments' };
     return runInteractive(args, changed);
+  });
+
+  // Codex profiles. Reads report nothing; a command that worked reports a change.
+  ipcMain.handle('codex:list', (_e, opts) => codex.listProfiles({ recheck: !!(opts && opts.recheck === true) }));
+  ipcMain.handle('codex:status', (_e, name) => codex.profileStatus(name));
+  ipcMain.handle('codex:run', async (_e, args) => {
+    const argv = codex.runArgs(args);
+    if (!argv) return { code: -1, stdout: '', stderr: 'verb not allowed' };
+    const r = await runCca(argv);
+    if (r.code === 0) changed();
+    return r;
+  });
+
+  // The "+" under the sidebar: what to add. The choice comes back as a menu action.
+  ipcMain.handle('app:addMenu', () => {
+    const pick = (action) => () => { if (win && !win.isDestroyed()) win.webContents.send('menu:action', action); };
+    Menu.buildFromTemplate([
+      { label: 'Claude Account…', click: pick('add') },
+      { label: 'Codex Profile…', click: pick('add-codex') },
+    ]).popup(win && !win.isDestroyed() ? { window: win } : {});
   });
 
   ipcMain.handle('cca:restore-preview', (_e, args) => {

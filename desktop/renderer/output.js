@@ -48,12 +48,13 @@ function firstLine(text) {
   return String(text || '').split('\n').map((s) => s.trim()).find(Boolean) || '';
 }
 
-// Runs window.cca.run(args), logging command and output. Returns the result (never throws).
-export async function runLogged(args) {
-  logCommand(args);
+// Logs `cca <shown>`, runs call(), logs its output. Returns the result (never throws).
+// banner: false leaves a failure to the caller, which shows it itself (it still goes to Activity).
+async function runShown(shown, call, { banner = true } = {}) {
+  logCommand(shown);
   let res;
   try {
-    res = await window.cca.run(args);
+    res = await call();
   } catch (e) {
     res = { code: -1, stdout: '', stderr: String((e && e.message) || e) };
   }
@@ -62,9 +63,33 @@ export async function runLogged(args) {
   if (res.stderr) line('stderr', String(res.stderr));
   if (res.code !== 0) {
     line('stderr', `(exit ${res.code})`);
-    showBanner(`cca ${args[0]} failed: ${firstLine(res.stderr) || firstLine(res.stdout) || 'exit ' + res.code}`);
+    if (!banner) return res;
+    const verb = shown.slice(0, shown[0] === 'codex' ? 2 : 1).join(' ');
+    showBanner(`cca ${verb} failed: ${firstLine(res.stderr) || firstLine(res.stdout) || 'exit ' + res.code}`);
   }
   return res;
+}
+
+// Runs window.cca.run(args), logging command and output. Returns the result (never throws).
+export function runLogged(args) {
+  return runShown(args, () => window.cca.run(args));
+}
+
+// The same for `cca codex <args>`, through the Codex allowlist.
+export function runCodex(args, opts) {
+  return runShown(['codex', ...args], () => window.cca.codex.run(args), opts);
+}
+
+// Opens a terminal for `cca <args>` (or a shell form). A failure to start shows as a banner.
+export async function openTerminal(args) {
+  try {
+    const res = await window.cca.interactive(args);
+    if (res && res.ok === false) logError('terminal failed: ' + (res.error || 'did not start'));
+    return res;
+  } catch (e) {
+    logError('terminal failed: ' + ((e && e.message) || e));
+    return { ok: false };
+  }
 }
 
 // Wraps an async action so the control is disabled, and shows as busy, while it runs.
