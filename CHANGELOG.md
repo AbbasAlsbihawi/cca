@@ -6,6 +6,16 @@ Each entry is taken from the Git tags, the GitHub release notes and the merged p
 
 ## [Unreleased]
 
+### Added
+
+- Desktop app (macOS, and Windows as beta): a **Codex** section in the sidebar lists the `cca codex` profiles. Each profile's page shows its sign-in state and its account (masked), signs it in in a terminal, makes it the Codex default, binds folders, opens a terminal in which plain `codex` uses it, and removes it after a confirmation. **+** under the sidebar adds a Claude account or a Codex profile. The General page turns the `codex` wrapper on or off and says whether the Codex CLI was found.
+- The window reads `cca codex list --json` when it gains focus, after each Codex action and every 60 seconds while it has focus, never on the 5-second Claude timer, because each read runs `codex login status` once per profile. It asks for the masked account only while a profile's page is open.
+- macOS: when the Codex CLI is not on the app's PATH (an app opened from Finder does not see nvm or a custom npm folder), the app asks the login shell once where `codex` is and passes it to `cca` as `CCA_CODEX_BIN`. With a `cca` older than 0.3.0, the Codex section stays hidden and the General page says to update cca.
+
+### Changed
+
+- Tests: unit tests for the Codex parts of the desktop app (which commands the window may run, the profile terminal, the sign-in watch, the read timer). CI now runs every file in `desktop/test`.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

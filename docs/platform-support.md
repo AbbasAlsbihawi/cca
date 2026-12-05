@@ -18,6 +18,7 @@
 | Sign-in link router (`cca router`) | Supported | Not available: the Claude app on Windows reads a `claude://` link only when it starts, so a link cannot reach a copy that is already open ([anthropics/claude-code#31476](https://github.com/anthropics/claude-code/issues/31476)) |
 | `cca import` (old name of `restore`) | Supported | Not available |
 | Codex CLI profiles (`cca codex`) | Beta | Beta: not yet checked with the real Codex CLI |
+| Codex profiles in the CCA desktop app | Beta | Beta: not yet checked on Windows |
 | Linux | Not supported | — |
 
 What the statuses mean:
@@ -59,6 +60,6 @@ Real-install use on Windows: the Windows port itself ([#1](https://github.com/Ab
 
 - Linux is not supported: the script relies on macOS paths and tools.
 - The desktop features depend on undocumented Claude desktop app behaviour.
-- `cca codex` covers the Codex CLI only. The ChatGPT desktop app and the Codex IDE extensions keep their own account, and the CCA desktop app does not show Codex profiles.
+- `cca codex` covers the Codex CLI only, in the terminal and in the CCA desktop app. The ChatGPT desktop app and the Codex IDE extensions keep their own account.
 - On Windows, `cca codex` has not been checked with the real Codex CLI yet (see Beta above).
 - `cca codex login --device-auth` passes Codex's beta device code sign-in through unchanged; on macOS it did not complete. Sign the browser out of OpenAI and use the normal sign-in instead.

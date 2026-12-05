@@ -205,7 +205,7 @@ Inside a Claude Code session, `claude` keeps the account of that session. Full r
 CCA works with the Claude desktop app in two ways:
 
 - **A Claude app copy per account.** `cca app personal` makes `~/Applications/Claude Personal.app` (a Start menu shortcut on Windows). It opens the Claude desktop app with its own data folder, `~/.claude-accounts/desktop/personal`, so every account stays signed in to the app at once. The first sign-in needs all other Claude windows closed, because the sign-in link returns through `claude://`.
-- **The CCA desktop app.** A window laid out like macOS System Settings, with your accounts in a sidebar. For each account you can open its Claude app, pick an icon colour, open a terminal on it, log in again, sign in to MCP servers, pick a Chrome profile, bind folders, restore conversations or remove it. The General page handles backups, autobackup and updates. A menu bar (macOS) or tray (Windows) menu stays available when the window is closed.
+- **The CCA desktop app.** A window laid out like macOS System Settings, with your accounts in a sidebar. For each account you can open its Claude app, pick an icon colour, open a terminal on it, log in again, sign in to MCP servers, pick a Chrome profile, bind folders, restore conversations or remove it. The General page handles backups, autobackup and updates. A Codex section (beta) lists your [Codex CLI profiles](#codex-cli-profiles-beta), each with sign-in, default, a terminal, folder bindings and removal. A menu bar (macOS) or tray (Windows) menu stays available when the window is closed.
 
 The app calls the `cca` CLI for everything, so the terminal and the app always agree. It relies on undocumented Claude desktop app behaviour and may break after a Claude app update. Details, first sign-in steps and limitations: [docs/desktop.md](docs/desktop.md).
 
@@ -245,7 +245,7 @@ Which profile `codex` uses, first match wins: `CODEX_HOME` already set > `cca co
 - The browser tab `cca codex login` opens uses the account that browser is signed in to, so sign it out of OpenAI before you add a second account. Codex's device code sign-in (`--device-auth`) is beta: it must be turned on for the account in ChatGPT, and it did not complete in the macOS check.
 - Codex bindings and the Codex default are separate from Claude's.
 - The `codex` wrapper stays off until you turn it on, so `codex` remains the installed program unless you ask.
-- CLI only: the ChatGPT desktop app and the Codex IDE extensions keep their own account. Beta on macOS and Windows; Windows has not been checked with the real Codex CLI yet.
+- The CCA desktop app shows these profiles too ([details](docs/desktop.md#codex-profiles-beta)). The ChatGPT desktop app and the Codex IDE extensions keep their own account. Beta on macOS and Windows; Windows has not been checked with the real Codex CLI yet.
 
 Full reference: [docs/cli-reference.md](docs/cli-reference.md#codex-cli-profiles-beta).
 

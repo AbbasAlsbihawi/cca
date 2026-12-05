@@ -26,8 +26,37 @@ function item(current, onClick, ...children) {
   return b;
 }
 
-// view: { page: 'account' | 'general', selected }; on: { select(name), general() }
-export function renderSidebar(root, accounts, view, on) {
+// A Codex profile's badge: the same round badge, in a neutral colour, with a square corner.
+export function codexAvatar(p, big) {
+  const v = avatar({ name: p.name }, big);
+  v.classList.add('codex');
+  return v;
+}
+
+// The line under a Codex profile's name.
+export function codexState(p, codexFound) {
+  if (codexFound === false || p.loggedIn === null) return 'Codex not found';
+  return p.loggedIn ? 'Signed in' : 'Not signed in';
+}
+
+// The Codex section: hidden unless cca has `cca codex`; "Beta" on Windows until M6 passes.
+function codexSection(root, codex, view, on) {
+  if (!codex || !codex.show) return;
+  const sec = el('div', 'side-sec', 'Codex');
+  if (codex.beta) sec.appendChild(el('span', 'pill beta', 'Beta'));
+  root.appendChild(sec);
+  const profiles = Array.isArray(codex.profiles) ? codex.profiles : [];
+  if (!profiles.length) root.appendChild(el('div', 'side-empty', 'No Codex profiles yet'));
+  for (const p of profiles) {
+    const txt = el('span', 'txt');
+    txt.append(el('span', 'name', p.name), el('span', 'sub', codexState(p, codex.codexFound) + (p.isDefault ? ' · Default' : '')));
+    root.appendChild(item(view.page === 'codex' && p.name === view.codexSelected, () => on.selectCodex(p.name), codexAvatar(p), txt));
+  }
+}
+
+// view: { page: 'account' | 'codex' | 'general', selected, codexSelected };
+// on: { select(name), selectCodex(name), general() }; codex: { show, beta, codexFound, profiles }
+export function renderSidebar(root, accounts, view, on, codex) {
   // Keep keyboard focus in the list when it is rebuilt under it.
   const hadFocus = root.contains(document.activeElement);
   root.replaceChildren();
@@ -45,6 +74,8 @@ export function renderSidebar(root, accounts, view, on) {
     }
     root.appendChild(item(view.page === 'account' && a.name === view.selected, () => on.select(a.name), ...parts));
   }
+
+  codexSection(root, codex, view, on);
 
   root.appendChild(el('div', 'side-sec', 'App'));
   const g = el('span', 'txt');

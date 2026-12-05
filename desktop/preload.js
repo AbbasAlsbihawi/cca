@@ -16,6 +16,12 @@ contextBridge.exposeInMainWorld('cca', {
   run: (args) => ipcRenderer.invoke('cca:run', args),
   interactive: (args) => ipcRenderer.invoke('cca:interactive', args),
   restorePreview: (args) => ipcRenderer.invoke('cca:restore-preview', args),
+  codex: {
+    list: (opts) => ipcRenderer.invoke('codex:list', opts),
+    status: (name) => ipcRenderer.invoke('codex:status', name),
+    run: (args) => ipcRenderer.invoke('codex:run', args),
+  },
+  addMenu: () => ipcRenderer.invoke('app:addMenu'),
   appInfo: () => ipcRenderer.invoke('app:info'),
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
   confirm: (opts) => ipcRenderer.invoke('dialog:confirm', opts),

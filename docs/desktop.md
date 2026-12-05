@@ -174,7 +174,26 @@ Add an account with **+** under the list; the sign-in runs in a terminal window.
 
 If a command fails, a banner says so. **Show Activity** lists every command the window ran, with its output.
 
-Closing the window keeps the app running in the menu bar (macOS) or the tray (Windows). That menu lists your accounts (click one to open its Claude app), per-account actions (*Open*, *New Terminal*, *Make app*), *Backup now*, *Open window* and *Quit*.
+Closing the window keeps the app running in the menu bar (macOS) or the tray (Windows). That menu lists your accounts (click one to open its Claude app), per-account actions (*Open*, *New Terminal*, *Make app*), *Backup now*, *Open window* and *Quit*. Codex profiles are not in this menu.
+
+### Codex profiles (beta)
+
+When the `cca` CLI has `cca codex` (0.3.0 or later; the Windows app carries its own), the sidebar has a **Codex** section under your Claude accounts. It lists your [Codex CLI profiles](cli-reference.md#codex-cli-profiles-beta), and each profile has a page where you can:
+
+- see whether it is signed in, and its account, masked (for example `a***@example.com (plus)`)
+- sign in, or sign in again, in a terminal (**Sign In…**). The browser tab uses the ChatGPT account that browser is signed in to, so for another account sign that browser out first, or open the link Codex prints in a private window.
+- make it the Codex default, or stop using it as the default
+- open a terminal in which plain `codex` uses the profile, even with the `codex` wrapper off (**Open Terminal**). The terminal sets `CODEX_HOME` and drops the same variables `cca codex run` drops.
+- bind and unbind folders
+- remove it, after a confirmation. It is signed out first, and its folder goes to the Trash (the Recycle Bin on Windows).
+
+Add a profile with **+** under the list, then **Codex Profile…**. The **General** page has a **Codex** group with the switch for the `codex` wrapper (**Plain codex uses the right profile**) and whether the Codex CLI was found.
+
+- Each read of the profiles runs `codex login status` once per profile. So the window reads them when it gains focus, after each Codex action, and every 60 seconds while it has focus; never while it is hidden. It asks for the masked account only while that profile's page is open.
+- On macOS, an app opened from Finder does not see a `codex` installed through nvm, volta or a custom npm folder. When the list says Codex was not found, CCA asks your login shell once (`zsh -l -i -c 'whence -p codex'`, at most 5 seconds) and passes what it finds to `cca` as `CCA_CODEX_BIN`. **Check Again** on the General page asks again.
+- With a `cca` older than 0.3.0 on macOS, the Codex section stays hidden and the General page says to update cca.
+- On Windows the section is labelled Beta until it has been checked there. Removing a profile is refused while any `codex` process runs; quit Codex first.
+- The app never opens Codex's login files, the Keychain, the Credential Manager or `~/.codex`.
 
 An example on Windows 11, with example accounts: add an account, open an account's page, and open a terminal that uses it.
 
@@ -201,6 +220,8 @@ A check that fails because of the connection runs again 10 minutes later.
 ### How it talks to the CLI
 
 The app runs the `cca` CLI for every action, so the terminal and the app always agree. On macOS it runs `~/.claude-accounts/cca.zsh` with zsh; on Windows it runs `cca.ps1` through a small PowerShell script. Arguments are passed as an argument list, never as a shell command string. The app reads `cca list --json` to draw its window. Commands that need input, such as `cca add` and `cca login`, open in a real terminal window.
+
+For Codex profiles it reads `cca codex list --json` and `cca codex status <name> --json`, and runs only `cca codex add`, `bind`, `unbind`, `default`, `wrapper on|off` and `remove`, each with its arguments checked first. `cca codex login` opens in a terminal window.
 
 ## Windows notes
 

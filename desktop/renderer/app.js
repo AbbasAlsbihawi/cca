@@ -1,18 +1,32 @@
 // Entry point: state, polling, the sidebar and the current page, the update status.
-import { initOutput, runLogged, logError } from './output.js';
+import { initOutput, runLogged, runCodex, logError } from './output.js';
 import { renderSidebar, wireSidebarKeys } from './sidebar.js';
 import { renderDetail } from './detail.js';
+import { renderCodexDetail } from './codexDetail.js';
 import { renderGeneral } from './general.js';
 import { openAddSheet } from './addSheet.js';
+import { openCodexAddSheet } from './codexAddSheet.js';
 import { openRestoreSheet } from './restoreSheet.js';
+import { codexTimer } from './codexTimer.js';
 import { confirmNative } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
-// page is 'account' (the selected one) or 'general'. shown is the data last drawn,
-// so a poll that changes nothing does not rebuild the page under the user's focus.
-const state = { data: null, shown: '', page: 'account', selected: null, info: null, update: null };
+// page is 'account' (the selected one), 'codex' (the selected Codex profile) or
+// 'general'. shown is the data last drawn, so a poll that changes nothing does not
+// rebuild the page under the user's focus. codex is the last good `cca codex list`
+// result ({ state: 'ok', data } or { state: 'unsupported' }), null before the first.
+const state = {
+  data: null, shown: '', page: 'account', selected: null, info: null, update: null,
+  codex: null, codexShown: '', codexSelected: null, codexError: '',
+};
 let timer = null;
 let inflight = false;
+let codexInflight = false;
+// The masked account per Codex profile: { text, loggedIn, at }. Asked only while
+// the profile's page is open, since each ask can take up to 10 seconds.
+const codexAccounts = new Map();
+const asking = new Set();
+const ACCOUNT_FOR_MS = 5 * 60 * 1000;
 
 // The platform decides the title bar: macOS draws none, so the page leaves room for the traffic lights.
 const platform = (window.cca && window.cca.platform) || '';
@@ -23,10 +37,14 @@ function showSheet() { $('sheet-backdrop').hidden = false; }
 const colors = () => (state.data && Array.isArray(state.data.colors) ? state.data.colors : []);
 const accounts = () => (state.data && Array.isArray(state.data.accounts) ? state.data.accounts : []);
 const current = () => accounts().find((a) => a.name === state.selected);
+const codexOk = () => !!(state.codex && state.codex.state === 'ok');
+const profiles = () => (codexOk() && Array.isArray(state.codex.data.profiles) ? state.codex.data.profiles : []);
+const currentProfile = () => profiles().find((p) => p.name === state.codexSelected);
 
 function go(page, name) {
   state.page = page;
-  if (name) state.selected = name;
+  if (name && page === 'codex') state.codexSelected = name;
+  else if (name) state.selected = name;
   render();
 }
 
@@ -36,14 +54,28 @@ function render() {
     const d = list.find((a) => a.isDefault) || list[0];
     state.selected = d ? d.name : null;
   }
-  renderSidebar($('side-list'), list, { page: state.page, selected: state.selected }, {
+  // A Codex page whose profile is gone falls back to another profile, then to the accounts.
+  if (state.page === 'codex' && !currentProfile()) {
+    const p = profiles().find((x) => x.isDefault) || profiles()[0];
+    if (p) state.codexSelected = p.name; else state.page = 'account';
+  }
+  const codexFound = codexOk() ? state.codex.data.codexFound : undefined;
+  renderSidebar($('side-list'), list, { page: state.page, selected: state.selected, codexSelected: state.codexSelected }, {
     select: (n) => go('account', n),
+    selectCodex: (n) => go('codex', n),
     general: () => go('general'),
-  });
+  }, { show: codexOk(), beta: platform === 'win32', codexFound, profiles: profiles() });
   const a = current();
+  const p = currentProfile();
   if (state.page === 'general') {
     $('page-title').textContent = 'General';
-    renderGeneral($('detail'), { data: state.data, info: state.info, refresh, checkUpdates });
+    renderGeneral($('detail'), {
+      data: state.data, info: state.info, refresh, checkUpdates, platform, codex: state.codex,
+      recheckCodex: () => refreshCodex({ recheck: true }),
+    });
+  } else if (state.page === 'codex' && p) {
+    $('page-title').textContent = p.name;
+    renderCodexDetail($('detail'), p, { platform, codexFound, account: codexAccount(p), removeProfile: removeCodexProfile });
   } else {
     $('page-title').textContent = a ? a.name : 'CCA';
     renderDetail($('detail'), a, {
@@ -51,8 +83,75 @@ function render() {
       refresh, openRestore, openAdd, removeAccount,
     });
   }
-  $('btn-remove').disabled = state.page !== 'account' || !a;
+  $('btn-remove').disabled = !((state.page === 'account' && a) || (state.page === 'codex' && p));
   showUpdate(state.update);
+}
+
+// --- Codex profiles -------------------------------------------------------------
+
+// The masked account for a signed-in profile: its text ('' when Codex could not
+// tell), or null while it is being asked. Asks at most once per profile at a time.
+function codexAccount(p) {
+  if (p.loggedIn !== true) return '';
+  const c = codexAccounts.get(p.name);
+  if (c && c.loggedIn === p.loggedIn && Date.now() - c.at < ACCOUNT_FOR_MS) return c.text;
+  if (!asking.has(p.name)) askAccount(p.name, p.loggedIn);
+  return c && c.loggedIn === p.loggedIn ? c.text : null;
+}
+
+async function askAccount(name, loggedIn) {
+  asking.add(name);
+  let text = '';
+  try {
+    const r = await window.cca.codex.status(name);
+    if (r && r.ok && r.data && typeof r.data.account === 'string') text = r.data.account;
+  } catch (e) { /* shown as "Signed in" */ }
+  asking.delete(name);
+  codexAccounts.set(name, { text, loggedIn, at: Date.now() });
+  if (state.page === 'codex' && state.codexSelected === name) render();
+}
+
+// Reads `cca codex list`. An error keeps the last good list on screen, and the same
+// error is reported once, not on every read.
+async function refreshCodex(opts) {
+  if (codexInflight) return;
+  codexInflight = true;
+  try {
+    const r = await window.cca.codex.list(opts);
+    if (r && (r.state === 'ok' || r.state === 'unsupported')) {
+      state.codexError = '';
+      const json = JSON.stringify(r);
+      if (json !== state.codexShown) { state.codexShown = json; state.codex = r; render(); }
+    } else {
+      const msg = 'codex list failed: ' + ((r && r.error) || 'unknown error');
+      if (msg !== state.codexError) { state.codexError = msg; logError(msg); }
+    }
+  } catch (e) {
+    const msg = 'codex list failed: ' + ((e && e.message) || e);
+    if (msg !== state.codexError) { state.codexError = msg; logError(msg); }
+  } finally { codexInflight = false; }
+}
+
+const codexReads = codexTimer(() => { refreshCodex(); });
+
+function openCodexAdd() { showSheet(); openCodexAddSheet($('sheet'), closeSheet); }
+
+async function removeCodexProfile(p) {
+  const ok = await confirmNative({
+    message: `Remove the Codex profile “${p.name}”?`,
+    detail: `This signs it out and moves its folder to the ${platform === 'win32' ? 'Recycle Bin' : 'Trash'}.`,
+    confirm: 'Remove',
+    destructive: true,
+  });
+  if (!ok) return;
+  await runCodex(['remove', p.name]);
+  codexAccounts.delete(p.name);
+}
+
+// "+": what to add, when Codex profiles are on offer; otherwise a Claude account as before.
+function addSomething() {
+  if (codexOk() && window.cca.addMenu) window.cca.addMenu();
+  else openAdd();
 }
 
 // Shown before it is filled, so the sheet can put focus in its first field.
@@ -196,8 +295,12 @@ async function init() {
   $('btn-remove').disabled = true;
   await loadInfo();
 
-  $('btn-add').addEventListener('click', openAdd);
-  $('btn-remove').addEventListener('click', () => { const a = current(); if (a) removeAccount(a); });
+  $('btn-add').addEventListener('click', addSomething);
+  $('btn-remove').addEventListener('click', () => {
+    if (state.page === 'codex') { const p = currentProfile(); if (p) removeCodexProfile(p); return; }
+    const a = current();
+    if (a) removeAccount(a);
+  });
   $('side-update').addEventListener('click', () => go('general'));
   wireSidebarKeys($('side-list'));
 
@@ -217,19 +320,23 @@ async function init() {
     window.cca.onMenuAction((action) => {
       const a = current();
       if (action === 'add') openAdd();
+      else if (action === 'add-codex') openCodexAdd();
       else if (action === 'general') go('general');
       else if (action === 'check-updates') { go('general'); checkUpdates(); }
       else if (action === 'restore' && a) openRestore(a.name);
       else if (action === 'open' && a && a.app) runLogged(['open', a.name]);
     });
   }
-  if (window.cca.onChanged) window.cca.onChanged(() => refresh());
+  // A change from anywhere (a command, a terminal, the menu) refreshes both lists.
+  if (window.cca.onChanged) window.cca.onChanged(() => { refresh(); codexReads.poke(); });
   if (window.cca.onUpdateStatus) window.cca.onUpdateStatus(showUpdate);
   // On focus: fresh data, and the accent colour in case it changed in System Settings.
-  window.addEventListener('focus', () => { loadInfo(); refresh(); schedule(); });
-  window.addEventListener('blur', schedule);
+  window.addEventListener('focus', () => { loadInfo(); refresh(); schedule(); codexReads.focus(); });
+  window.addEventListener('blur', () => { schedule(); codexReads.blur(); });
 
   await refresh();
   schedule();
+  // The first Codex read, then every 60 s while focused (renderer/codexTimer.js).
+  if (document.hasFocus()) codexReads.focus(); else codexReads.poke();
 }
 init();
