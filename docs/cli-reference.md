@@ -255,7 +255,7 @@ Every codex that CCA starts for a profile runs without these variables, because 
 
 ### Profile names
 
-The same rules as [account names](#account-names), with at most 32 characters. `cca codex add` also refuses a profile whose folder would be too deep for Codex: the path `<profile folder>/ipc/ipc.sock` has to stay within 100 bytes, because macOS limits socket paths to 104.
+The same rules as [account names](#account-names), with at most 32 characters. `cca codex add` also refuses a profile whose folder would be too deep for Codex: the path `<profile folder>/ipc/ipc.sock` has to stay within 100 bytes, because macOS limits socket paths to 104. The message says how long a name can be in that folder. When even a one-letter name would not fit, it says to set `CCA_HOME` to a shorter folder instead.
 
 ### `cca codex [list] [--json]` (or `cca codex ls`)
 

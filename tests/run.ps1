@@ -740,7 +740,25 @@ $cxdeep = Join-Path $cxs ('d' * 60)
 $env:CCA_HOME = Join-Path $cxdeep 'a'; . $cca
 cx { cca codex add deep } | Out-Null
 eq 'codex add: a folder too deep for the socket exits 1' 1 $script:cxrc
+$cxo = (child 'cca codex add deep').Out
+has 'codex add: a long CCA_HOME asks for a shorter CCA_HOME' 'Set CCA_HOME to a shorter folder' $cxo
+if ($cxo -and -not $cxo.Contains('Use a name of at most')) { ok 'codex add: a long CCA_HOME does not ask for a shorter name' } else { bad 'codex add: a long CCA_HOME does not ask for a shorter name' 'no name advice' "'$cxo'" }
 if (-not (Test-Path -LiteralPath $cxdeep)) { ok 'codex add: too deep creates nothing' } else { bad 'codex add: too deep creates nothing' 'no folder' 'folder made' }
+# In a CCA_HOME of 60 characters a 14-character name fits (60 + 26 + 14 = 100
+# bytes) and a 32-character one does not: the message names the longest that fits.
+$cxk = 59 - $cxs.Length
+if ($cxk -ge 1) {
+    $cxmid = Join-Path $cxs ('m' * $cxk)
+    $env:CCA_HOME = $cxmid; . $cca
+    cx { cca codex add ('a' * 32) } | Out-Null
+    eq 'codex add: a name too long for this folder exits 1' 1 $script:cxrc
+    has 'codex add: says the longest name that fits' 'Use a name of at most 14 characters.' (child ('cca codex add ' + ('a' * 32))).Out
+    cx { cca codex add ('b' * 15) } | Out-Null
+    eq 'codex add: one character more than that exits 1' 1 $script:cxrc
+    cx { cca codex add ('b' * 14) } | Out-Null
+    eq 'codex add: a name of that length is accepted' 0 $script:cxrc
+    Remove-Item -LiteralPath $cxmid -Recurse -Force -ErrorAction SilentlyContinue
+} else { 'skip - codex add: the longest name that fits (no short folder for this test)' }
 # The limit is in bytes: 100 characters here, but more bytes, since each e-acute is two.
 $env:CCA_HOME = Join-Path (Join-Path $cxs 'X') 'a'; . $cca
 $cxn = 101 - (cxsock 'x').Length

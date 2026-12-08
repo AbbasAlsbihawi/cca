@@ -1367,8 +1367,16 @@ function Invoke-CcaCodexAdd($a) {
     $dir = Get-CcaCodexHome $name
     $sock = Join-Path (Join-Path $dir 'ipc') 'ipc.sock'
     # Bytes, not characters: the socket path limit is 104 bytes on macOS (Phase 0 R6).
-    if ([Text.Encoding]::UTF8.GetByteCount($sock) -gt 100) {
-        Write-CcaFail "the folder for '$name' is too deep for Codex ($dir): its socket path would pass the system limit. Use a shorter name."
+    $sockBytes = [Text.Encoding]::UTF8.GetByteCount($sock)
+    if ($sockBytes -gt 100) {
+        # Names are ASCII, so a name of $max characters is the longest that fits. Below
+        # one character the name is not the problem: CCA_HOME is too long.
+        $max = 100 - $sockBytes + $name.Length
+        if ($max -ge 1) {
+            Write-CcaFail "the folder for '$name' is too deep for Codex ($dir): its socket path would pass the system limit. Use a name of at most $max characters."
+        } else {
+            Write-CcaFail "the folder for '$name' is too deep for Codex ($dir): its socket path would pass the system limit even with a one-letter name, because CCA_HOME is long. Set CCA_HOME to a shorter folder."
+        }
         return
     }
     try {

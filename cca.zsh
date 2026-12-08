@@ -1730,7 +1730,14 @@ _cca_codex_add() {
   # Count bytes, not characters: the macOS socket path limit is 104 bytes.
   setopt nomultibyte
   if (( ${#sock} > 100 )); then
-    _cca_err "the folder for '$name' is too deep for Codex ($home): its socket path would pass the macOS limit. Use a shorter name."
+    # Names are ASCII, so a name of $max characters is the longest that fits. Below
+    # one character the name is not the problem: CCA_HOME is too long.
+    local -i max=$(( 100 - ${#sock} + ${#name} ))
+    if (( max >= 1 )); then
+      _cca_err "the folder for '$name' is too deep for Codex ($home): its socket path would pass the macOS limit. Use a name of at most $max characters."
+    else
+      _cca_err "the folder for '$name' is too deep for Codex ($home): its socket path would pass the macOS limit even with a one-letter name, because CCA_HOME is long. Set CCA_HOME to a shorter folder."
+    fi
     return 1
   fi
   setopt multibyte
