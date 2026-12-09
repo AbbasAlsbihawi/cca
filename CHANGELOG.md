@@ -6,6 +6,8 @@ Each entry is taken from the Git tags, the GitHub release notes and the merged p
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
 ### Added
 
 - macOS desktop app: it carries its own `cca.zsh` and keeps `~/.claude-accounts/cca.zsh` current. It installs it when there is none, and after an app update it replaces an older copy that it wrote, or that is an unchanged copy of a CCA release (keeping that one as `cca.zsh.bak-<version>`). It never replaces a newer copy, a link or a copy you changed. The General page says what it did. `install.sh` is still needed for the `cca` command in Terminal.
@@ -196,7 +198,8 @@ First release.
 - Windows PowerShell port: `cca.ps1`, `install.ps1` and `uninstall.ps1` ([#1](https://github.com/AbbasAlsbihawi/cca/pull/1), by [AhmedAbasss](https://github.com/AhmedAbasss)).
 - Claude Accounts: one desktop app for macOS and Windows, with automatic updates ([#2](https://github.com/AbbasAlsbihawi/cca/pull/2)).
 
-[Unreleased]: https://github.com/AbbasAlsbihawi/cca/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/AbbasAlsbihawi/cca/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/AbbasAlsbihawi/cca/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/AbbasAlsbihawi/cca/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/AbbasAlsbihawi/cca/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/AbbasAlsbihawi/cca/compare/v0.2.0...v0.2.1
