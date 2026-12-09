@@ -49,6 +49,12 @@
     ],
     "afterPack": "main/afterPack.js",
     "mac": {
+      "extraResources": [
+        {
+          "from": "../cca.zsh",
+          "to": "cli/cca.zsh"
+        }
+      ],
       "category": "public.app-category.developer-tools",
       "electronLanguages": [
         "en"

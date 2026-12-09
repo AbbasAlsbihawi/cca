@@ -51,7 +51,7 @@ Real-install use on Windows: the Windows port itself ([#1](https://github.com/Ab
 | Removed accounts go to | the Trash | the Recycle Bin |
 | Backups | APFS clones | plain copies |
 | `cca list` sign-in check | reads `.claude.json` (with jq, or a simpler pattern without it) | reads `.claude.json` and asks `claude auth status` |
-| CCA desktop app and the CLI | needs `install.sh` first | carries its own `cca.ps1` |
+| CCA desktop app and the CLI | carries its own `cca.zsh` and updates an unchanged released copy; `install.sh` adds the `cca` command to Terminal | carries its own `cca.ps1` |
 | `cca codex add` default login store | the Keychain (`keyring`) | `auth.json` in the profile folder (`file`) |
 | `cca codex run` without a profile name | `cca codex run -- <args>` | `cca codex run '--' <args>`: PowerShell drops an unquoted `--` |
 | `cca codex remove` while Codex runs | refuses when `lsof` shows a process using the profile folder | asks when any `codex` process runs |

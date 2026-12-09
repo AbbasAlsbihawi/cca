@@ -84,7 +84,7 @@ Then open a new PowerShell window. If PowerShell blocks your profile script, run
 
 ### Desktop app (optional)
 
-Download the CCA desktop app from [GitHub Releases](https://github.com/AbbasAlsbihawi/cca/releases/latest): `CCA-<version>-arm64-mac.dmg` (Apple silicon), `CCA-<version>-x64-mac.dmg` (Intel Mac) or `CCA-Setup-<version>.exe` (Windows x64). On macOS, install the CLI first. The builds are not signed with a paid developer certificate, so the first launch needs one extra step; see [First launch](docs/desktop.md#first-launch).
+Download the CCA desktop app from [GitHub Releases](https://github.com/AbbasAlsbihawi/cca/releases/latest): `CCA-<version>-arm64-mac.dmg` (Apple silicon), `CCA-<version>-x64-mac.dmg` (Intel Mac) or `CCA-Setup-<version>.exe` (Windows x64). On macOS the app carries its own `cca.zsh`; run `install.sh` as well for the `cca` command in Terminal. The builds are not signed with a paid developer certificate, so the first launch needs one extra step; see [First launch](docs/desktop.md#first-launch).
 
 Updating, uninstalling and removing data: [docs/installation.md](docs/installation.md).
 

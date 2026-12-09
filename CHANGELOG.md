@@ -6,6 +6,10 @@ Each entry is taken from the Git tags, the GitHub release notes and the merged p
 
 ## [Unreleased]
 
+### Added
+
+- macOS desktop app: it carries its own `cca.zsh` and keeps `~/.claude-accounts/cca.zsh` current. It installs it when there is none, and after an app update it replaces an older copy that it wrote, or that is an unchanged copy of a CCA release (keeping that one as `cca.zsh.bak-<version>`). It never replaces a newer copy, a link or a copy you changed. The General page says what it did. `install.sh` is still needed for the `cca` command in Terminal.
+
 ### Changed
 
 - `cca codex add`: when a profile's folder would be too deep for Codex, the message now says the longest name that fits there. When even a one-letter name would not fit, it says to set `CCA_HOME` to a shorter folder, instead of asking for a shorter name.

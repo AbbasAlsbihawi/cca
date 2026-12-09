@@ -3,10 +3,12 @@ import { runLogged, runCodex, showBanner, showActivity } from './output.js';
 import { el, button, row, group, toggle, value, gearSymbol, snapshotLabel, confirmNative } from './ui.js';
 
 // The Codex group: the `codex` wrapper and whether codex was found. With a cca that
-// has no `cca codex` (before 0.3.0), only a hint to update it.
-function codexGroup(codex, platform, recheck) {
+// has no `cca codex` (before 0.3.0), only a hint to update it, unless the CCA group
+// already says why the app left that cca.zsh alone (cliLeftAlone).
+function codexGroup(codex, platform, recheck, cliLeftAlone) {
   const title = platform === 'win32' ? 'Codex (beta)' : 'Codex';
   if (codex && codex.state === 'unsupported') {
+    if (cliLeftAlone) return null;
     return group(title, [row('Codex profiles', 'Update cca to 0.3.0 or later to manage Codex profiles here.')]);
   }
   if (!codex || codex.state !== 'ok') return null;
@@ -67,7 +69,8 @@ export function renderGeneral(root, ctx) {
     ]));
   }
 
-  const codex = codexGroup(ctx.codex, ctx.platform, ctx.recheckCodex || (async () => {}));
+  const cliLeftAlone = !!(ctx.info && ctx.info.cli && ctx.info.cli.reason === 'not-a-release');
+  const codex = codexGroup(ctx.codex, ctx.platform, ctx.recheckCodex || (async () => {}), cliLeftAlone);
   if (codex) page.appendChild(codex);
 
   // The update text and bar are filled in by app.js, which hears the updater.
@@ -87,10 +90,12 @@ export function renderGeneral(root, ctx) {
   }
   const updateRow = row('Software update', null, bar, checkBtn);
   updateRow.querySelector('.k').appendChild(status);
-  page.appendChild(group('CCA', [
-    row('Version', null, value(ctx.info && ctx.info.version ? ctx.info.version : '')),
-    updateRow,
-  ]));
+  const ccaRows = [row('Version', null, value(ctx.info && ctx.info.version ? ctx.info.version : '')), updateRow];
+  // macOS: what the app did with ~/.claude-accounts/cca.zsh at start, when there is something to say.
+  if (ctx.info && ctx.info.cli && typeof ctx.info.cli.message === 'string') {
+    ccaRows.push(row('Command-line tool', ctx.info.cli.message));
+  }
+  page.appendChild(group('CCA', ccaRows));
 
   page.appendChild(group('Activity', [
     row('Command output', 'Every command this window ran, with its output.', button('Show Activity', async () => showActivity())),
