@@ -120,7 +120,15 @@ Releases before 0.2.0 called the app "Claude Accounts" and named their files `Cl
 
 Neither build is signed with a paid developer certificate, so macOS and Windows warn the first time you open it. The steps are under [First launch](#first-launch).
 
-On macOS, install the CLI with `./install.sh` first. On Windows, the app puts its own copy of `cca.ps1` in `~\.claude-accounts` when none is there, and its terminal for an account loads it. Run `.\install.ps1` as well if you want the `cca` command in every PowerShell window.
+On macOS, the app carries its own copy of `cca.zsh` and keeps `~/.claude-accounts/cca.zsh` current each time it starts:
+
+- When there is none, it puts its copy there.
+- When the installed copy is older and is one the app wrote, or an unchanged copy of a CCA release, it replaces it. It first keeps a released copy as `cca.zsh.bak-<version>`.
+- It never replaces a newer copy, a link, or a copy you changed. When such a copy is older than the app's, the General page says so; run `./install.sh` to update it.
+
+When the app installed or updated the file, the General page says so under CCA. The app does not change `~/.zshrc`: run `./install.sh` once for the `cca` command in Terminal, and so the app can see your Chrome profiles.
+
+On Windows, the app puts its own copy of `cca.ps1` in `~\.claude-accounts` when none is there, and its terminal for an account loads it. Run `.\install.ps1` as well if you want the `cca` command in every PowerShell window.
 
 ### First launch
 

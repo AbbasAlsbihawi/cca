@@ -149,7 +149,9 @@ The OpenAI Codex CLI keeps its login, configuration and sessions in one home fol
 
 | Path | What it is |
 |---|---|
-| `~/.claude-accounts/cca.zsh` | The script, copied there by `install.sh` |
+| `~/.claude-accounts/cca.zsh` | The script, copied there by `install.sh` or by the desktop app |
+| `~/.claude-accounts/cca.zsh.app-sha256` | The SHA-256 of the copy the desktop app wrote last |
+| `~/.claude-accounts/cca.zsh.bak-<version>` | A released copy the desktop app replaced |
 | `~/.claude-accounts/default-name` | The default account's name |
 | `~/.claude-accounts/bindings` | Folder bindings |
 | `~/.claude-accounts/profiles/<name>/` | Each account's configuration folder |

@@ -1,7 +1,7 @@
 'use strict';
 // Every renderer -> main channel. The renderer only ever sees these results.
 const { Menu, app, dialog, ipcMain, systemPreferences } = require('electron');
-const { runCca, listAccounts, bus } = require('./cca');
+const { runCca, listAccounts, cliNote, bus } = require('./cca');
 const codex = require('./codex');
 const { runInteractive } = require('./interactive');
 const { checkNow, updatesEnabled } = require('./updater');
@@ -73,6 +73,8 @@ function registerIpc(win) {
       importSupported: process.platform === 'darwin',
       accent: /^[0-9a-f]{6,8}$/i.test(accent || '') ? '#' + accent.slice(0, 6) : '',
       updates: updatesEnabled(),
+      // What the app did with ~/.claude-accounts/cca.zsh at start (macOS), or null.
+      cli: cliNote(),
     };
   });
 

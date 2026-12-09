@@ -39,6 +39,8 @@ cd cca
 
 Open a new terminal, or run `source ~/.zshrc`.
 
+The desktop app carries its own copy of `cca.zsh` and installs it when there is none, so the app works without this step. You still need `install.sh` for the `cca` command in Terminal and for the Chrome profile list.
+
 ### Name your default account
 
 Your existing Claude Code login (the folder `~/.claude`) becomes the default account. Give it a name before you bind any folder:
@@ -58,6 +60,8 @@ git pull
 ```
 
 Running `install.sh` again replaces `~/.claude-accounts/cca.zsh` and leaves `~/.zshrc` alone. Terminals that are already open load the new version on their next `cca` command. Check it with `cca --version`.
+
+The desktop app also updates `~/.claude-accounts/cca.zsh` after an app update, when the installed copy is an unchanged copy of an older CCA release. It keeps the old one as `cca.zsh.bak-<version>`. A copy you changed, or one taken from the source between releases, stays as it is; see [the desktop app](desktop.md#install).
 
 ### Uninstall
 

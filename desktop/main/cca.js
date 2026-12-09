@@ -7,6 +7,7 @@ const { EventEmitter } = require('events');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { installCli, cliMessage } = require('./cli-install');
 
 // 'changed' fires whenever the account data may have changed (tray, menu, IPC, terminals).
 const bus = new EventEmitter();
@@ -46,11 +47,54 @@ function shimPath() {
   return out;
 }
 
+// What ensureCli did on macOS, for the General page (null when it did not run).
+let macCli = null;
+
+// A folder as the user knows it: the home folder written as ~.
+function shownHome(dir) {
+  const home = os.homedir();
+  return dir === home || dir.startsWith(home + path.sep) ? '~' + dir.slice(home.length) : dir;
+}
+
+// macOS: the app carries cca.zsh and keeps $CCA_HOME/cca.zsh current by the rules in
+// cli-install.js. A run from source does this only with CCA_HOME set, so trying the
+// app never changes a developer's own ~/.claude-accounts. A failure is reported on
+// the General page and never stops the app.
+function ensureMacCli() {
+  const { app } = require('electron');
+  if (!app.isPackaged && !process.env.CCA_HOME) return null;
+  const home = ccaHome();
+  try {
+    const bundled = fs.readFileSync(app.isPackaged
+      ? path.join(process.resourcesPath, 'cli', 'cca.zsh')
+      : path.join(__dirname, '..', '..', 'cca.zsh'));
+    const r = installCli({ home, bundled });
+    if (r.error) console.error(`could not update cca.zsh: ${r.error}`);
+    return { result: r, home };
+  } catch (err) {
+    const error = String((err && err.message) || err);
+    console.error(`could not update cca.zsh: ${error}`);
+    return { result: { action: 'none', reason: 'error', from: null, to: null, error }, home };
+  }
+}
+
+// { reason, message } for the General page, or null when there is nothing to say.
+function cliNote() {
+  if (!macCli) return null;
+  const message = cliMessage(macCli.result, shownHome(macCli.home));
+  return message ? { reason: macCli.result.reason, message } : null;
+}
+
+// macOS: see ensureMacCli above.
 // Windows: the installer carries cca.ps1, so the app works without install.ps1.
 // Puts it in CCA_HOME when it is missing, and refreshes it after an app update only
 // if this app wrote it: a copy from install.ps1 or edited by hand stays as it is.
 // A failure is not fatal here; the shim reports the missing file on the first command.
 function ensureCli() {
+  if (process.platform === 'darwin') {
+    macCli = ensureMacCli();
+    return;
+  }
   if (process.platform !== 'win32') return;
   const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
   const readOr = (file, fallback) => {
@@ -138,4 +182,4 @@ async function listAccounts() {
   }
 }
 
-module.exports = { runCca, listAccounts, ccaHome, localBin, shimPath, ensureCli, bus };
+module.exports = { runCca, listAccounts, ccaHome, localBin, shimPath, ensureCli, cliNote, bus };
