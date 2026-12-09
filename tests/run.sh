@@ -1047,7 +1047,24 @@ DEEP=$H/${(l:60::d:)}
 out=$(run "CCA_HOME=$DEEP/.claude-accounts; cca codex add deep"); rc=$?
 eq "codex add: a folder too deep for the socket exits 1" 1 $rc
 has "codex add: says the folder is too deep" "too deep for Codex" "$out"
+has "codex add: a long CCA_HOME asks for a shorter CCA_HOME" "Set CCA_HOME to a shorter folder" "$out"
+hasnt "codex add: a long CCA_HOME does not ask for a shorter name" "Use a name of at most" "$out"
 [[ ! -e $DEEP ]] && ok "codex add: too deep creates nothing" || bad "codex add: too deep creates nothing" "no folder" "$(ls -AR $DEEP 2>&1)"
+# In a CCA_HOME of 60 characters a 14-character name fits (60 + 26 + 14 = 100
+# bytes) and a 32-character one does not: the message names the longest that fits.
+integer k=$(( 59 - ${#H} ))
+if (( k >= 1 )); then
+  MID=$H/${(l:k::m:)}
+  out=$(run "CCA_HOME=$MID; cca codex add $N32"); rc=$?
+  eq "codex add: a name too long for this folder exits 1" 1 $rc
+  has "codex add: says the longest name that fits" "Use a name of at most 14 characters." "$out"
+  out=$(run "CCA_HOME=$MID; cca codex add ${(l:15::b:)}"); rc=$?
+  eq "codex add: one character more than that exits 1" 1 $rc
+  out=$(run "CCA_HOME=$MID; cca codex add ${(l:14::b:)}"); yes "codex add: a name of that length is accepted" $?
+  rm -rf $MID
+else
+  skip "codex add: the longest name that fits (no short folder for this test)"
+fi
 # The limit is in bytes: this path is 90 characters long and 110 bytes.
 U=; repeat 20 U+=é
 out=$(run "LC_ALL=en_US.UTF-8; CCA_HOME=$H/$U/.claude-accounts; cca codex add x"); rc=$?

@@ -6,6 +6,10 @@ Each entry is taken from the Git tags, the GitHub release notes and the merged p
 
 ## [Unreleased]
 
+### Changed
+
+- `cca codex add`: when a profile's folder would be too deep for Codex, the message now says the longest name that fits there. When even a one-letter name would not fit, it says to set `CCA_HOME` to a shorter folder, instead of asking for a shorter name.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added
